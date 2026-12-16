@@ -7,7 +7,7 @@
 先安装 Tampermonkey 等脚本管理器，再通过以下入口安装脚本：
 
 - [Greasy Fork 安装与更新](https://greasyfork.org/zh-CN/scripts/600722-ustc%E8%AF%84%E6%95%99%E5%8A%A9%E6%89%8B)
-- [GitHub 下载](https://github.com/quantai1314/ustc-grade-helper/releases/latest)
+- [GitHub 直接安装](https://raw.githubusercontent.com/quantai1314/ustc-grade-helper/main/dist/ustc-grade-helper.user.js)
 
 ## 使用
 
