@@ -179,12 +179,14 @@ test('2026秋季期末6套模板（理论/实验/体育/思政及助教）必答
     ['全部', '非常认真', '非常充分', '非常扎实', '非常清晰', '优秀']
   );
 
-  // 实验课助教：选答题 Q2（实验讲解是否认真）留空不误填
+  // 实验课助教：非大物实验（如模数电实验）选答题 Q2 留空不误填；大物实验助教自动填「非常认真」
   const labTaQs = byId['lab-ta'].questions.map((q, i) => ({ ...q, id: 'lta' + i, title: Engine.cleanTitle(q.title) }));
-  const labTaAns = Engine.resolveAnswers(labTaQs, Engine.DEFAULT_RULESET);
-  assert.deepStrictEqual(labTaAns[1].optionIndexes, [], '实验课助教选答题 Q2 应留空');
+  const labTaAns = Engine.resolveAnswers(labTaQs, Engine.DEFAULT_RULESET, { courseName: '模拟与数字电路实验' });
+  assert.deepStrictEqual(labTaAns[1].optionIndexes, [], '非大物实验助教选答题 Q2 应留空');
   assert.strictEqual(labTaQs[0].options[labTaAns[0].optionIndexes[0]], '非常充分');
   assert.strictEqual(labTaQs[6].options[labTaAns[6].optionIndexes[0]], '优秀');
+  const physicsLabTaAns = Engine.resolveAnswers(labTaQs, Engine.DEFAULT_RULESET, { courseName: '大学物理-综合实验B' });
+  assert.strictEqual(labTaQs[1].options[physicsLabTaAns[1].optionIndexes[0]], '非常认真', '大物实验助教 Q2 应填非常认真');
 });
 
 test('默认规则按题意匹配，题目重排和题号改变不影响模板', () => {
@@ -236,10 +238,26 @@ function oldDefaultV12() {
   };
 }
 
-test('空存储和语义完全相同的 v1.0 / v1.2 旧版默认自动升级，不依赖旧随机ID且不修改存储对象', () => {
+function oldDefaultV130() {
+  return {
+    rules: [
+      { id: 'r1', enabled: true, match: { titleIncludes: ['总体评价', '总体满意', '整体评价', '综合表现', '满意度'] }, action: { strategy: 'best' } },
+      { id: 'r2', enabled: true, match: { titleIncludes: ['教材', '讲义'] }, action: { strategy: 'best' } },
+      { id: 'r3', enabled: true, match: { titleIncludes: ['课程的难度', '课程难度', '实验内容难度', '课程内容难度', '难易程度', '课程的内容', '课程内容多少', '内容多少', '课程的进度', '课程进度', '教学进度'] }, action: { strategy: 'contains', keyword: '适中,适合' } },
+      { id: 'r4', enabled: true, match: { titleIncludes: ['上课形式', '授课形式'] }, action: { strategy: 'contains', keyword: 'PPT为主' } },
+      { id: 'r5', enabled: true, match: { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'] }, action: { strategy: 'contains', keyword: '作业反馈' } },
+      { id: 'r6', enabled: true, match: { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'] }, action: { strategy: 'contains', keyword: '师生交流' } },
+      { id: 'r7', enabled: true, match: { titleIncludes: ['练习的时间', '课外练习'] }, action: { strategy: 'contains', keyword: '1-2小时' } },
+      { id: 'r8', enabled: true, match: { titleIncludes: ['课外时间', '课外每周', '学习投入'] }, action: { strategy: 'contains', keyword: '2-3小时' } }
+    ],
+    unmatchedStrategy: 'best'
+  };
+}
+
+test('空存储和语义完全相同的 v1.0 / v1.2 / v1.3.0 旧版默认自动升级，不依赖旧随机ID且不修改存储对象', () => {
   assert.strictEqual(Engine.getRuleset(null), Engine.DEFAULT_RULESET);
   assert.strictEqual(Engine.getRuleset(undefined), Engine.DEFAULT_RULESET);
-  for (const original of [oldDefaultV1(), oldDefaultV12()]) {
+  for (const original of [oldDefaultV1(), oldDefaultV12(), oldDefaultV130()]) {
     const before = structuredClone(original);
     assert.strictEqual(Engine.getRuleset(original), Engine.DEFAULT_RULESET);
     assert.deepStrictEqual(original, before);
@@ -257,11 +275,11 @@ test('清空规则和修改过的关键词、动作、开关或未匹配策略�
     stored => { stored.rules[0].match.titleIncludes = ['总体评价']; },
     stored => { stored.rules[0].match.titleIncludes.push('教材'); },
     stored => { stored.rules[0].action = { strategy: 'contains', keyword: '满意' }; },
-    stored => { stored.unmatchedStrategy = 'best'; },
+    stored => { stored.unmatchedStrategy = stored.unmatchedStrategy === 'best' ? 'highlight' : 'best'; },
     stored => { stored.rules[0].match.titleExcludes = ['助教']; }
   ];
   for (const change of changes) {
-    for (const factory of [oldDefaultV1, oldDefaultV12]) {
+    for (const factory of [oldDefaultV1, oldDefaultV12, oldDefaultV130]) {
       const stored = factory();
       change(stored);
       const before = structuredClone(stored);

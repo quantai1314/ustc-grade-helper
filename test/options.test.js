@@ -112,3 +112,10 @@ test('保存未完成时阻止并发保存和恢复，完成后恢复控件', as
   await pending;
   assert.equal(options.elements.save.disabled, false);
 });
+
+test('保存规则时保留 courseIncludes 课程范围限制不丢失', async () => {
+  const options = await makeOptions();
+  await options.elements.save.onclick();
+  const lectureRule = options.writes[0].ruleset.rules.find(r => r.match.titleIncludes.includes('实验讲解'));
+  assert.deepEqual(lectureRule.match.courseIncludes, ['大学物理', '大物实验']);
+});

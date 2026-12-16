@@ -11,6 +11,7 @@ window.SELECTORS = {
   disabledLabel: '.ant-radio-wrapper-disabled, .ant-checkbox-wrapper-disabled',
   activeTeacher: ".ant-tabs-tab-active, [role='tab'][aria-selected='true']",
   teacherTab: '[role="tab"]',
+  courseTitle: "[class*='task_desc_wrap']",
   nextCourseText: '下一课程',
   taskTable: '.ant-tabs-tabpane-active .ant-table',
   taskNextPage: '.ant-pagination-next',

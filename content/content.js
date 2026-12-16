@@ -50,15 +50,22 @@
     return label.matches(S.disabledLabel) || !input || input.disabled;
   }
 
+  function courseName() {
+    if (!S.courseTitle) return '';
+    return [...document.querySelectorAll(S.courseTitle)].filter(isVisible)
+      .map(el => el.textContent).join(' ').replace(/\s+/g, '');
+  }
+
   function capture() {
     const entries = extractQuestions();
-    const context = location.href + [...document.querySelectorAll(S.activeTeacher)]
+    const course = courseName();
+    const context = location.href + '|' + course + '|' + [...document.querySelectorAll(S.activeTeacher)]
       .map(el => el.textContent).join('|');
     const signature = JSON.stringify(entries.map(c => c.question));
     const button = submitButton();
     const values = JSON.stringify(entries.map(c => c.inputEl ? c.inputEl.value :
       c.optionEls.map(el => !!el.querySelector('input')?.checked)));
-    return { entries, context, signature, button, buttonText: button?.textContent, values };
+    return { entries, courseName: course, context, signature, button, buttonText: button?.textContent, values };
   }
 
   function sameForm(a, b, checkButtonText = true) {
@@ -86,7 +93,7 @@
     catch { return { ok: false, reason: 'storage-error' }; }
     if (!isCurrent(snapshot)) return { ok: false, reason: 'page-changed' };
     const ruleset = Engine.getRuleset(data.ruleset);
-    const answers = Engine.resolveAnswers(snapshot.entries.map(c => c.question), ruleset);
+    const answers = Engine.resolveAnswers(snapshot.entries.map(c => c.question), ruleset, { courseName: snapshot.courseName });
     return { ok: true, snapshot, answers, ruleset };
   }
 

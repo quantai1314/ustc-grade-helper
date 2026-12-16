@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         USTC评教助手
 // @namespace    https://greasyfork.org/users/1573189
-// @version      1.3.0
+// @version      1.3.1
 // @description  中科大评教问卷完整模板速填，保留手动答案，显示全部题目和必答进度，支持拖动入口及一键逐教师逐课程提交，可随时停止。
 // @author       quantai1314
 // @match        https://tqm.ustc.edu.cn/index.html*
@@ -87,6 +87,7 @@
       { id: 'default-class-format', enabled: true, match: { titleIncludes: ['上课形式', '授课形式'] }, action: { strategy: 'contains', keyword: 'PPT为主' } },
       { id: 'default-ta-improvement', enabled: true, match: { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'] }, action: { strategy: 'contains', keyword: '作业反馈' } },
       { id: 'default-teacher-improvement', enabled: true, match: { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'] }, action: { strategy: 'contains', keyword: '师生交流' } },
+      { id: 'default-physics-lab-ta-lecture', enabled: true, match: { titleIncludes: ['实验讲解'], courseIncludes: ['大学物理', '大物实验'] }, action: { strategy: 'best' } },
       { id: 'default-pe-weekly-time', enabled: true, match: { titleIncludes: ['练习的时间', '课外练习'] }, action: { strategy: 'contains', keyword: '1-2小时' } },
       { id: 'default-weekly-time', enabled: true, match: { titleIncludes: ['课外时间', '课外每周', '学习投入'] }, action: { strategy: 'contains', keyword: '2-3小时' } }
     ],
@@ -111,6 +112,19 @@
         { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'], action: { strategy: 'contains', keyword: '作业反馈' } },
         { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'], action: { strategy: 'contains', keyword: '师生交流' } },
         { titleIncludes: ['课外时间'], action: { strategy: 'contains', keyword: '1-2小时' } }
+      ]
+    },
+    {
+      unmatchedStrategy: 'best',
+      rules: [
+        { titleIncludes: ['总体评价', '总体满意', '整体评价', '综合表现', '满意度'], action: { strategy: 'best' } },
+        { titleIncludes: ['教材', '讲义'], action: { strategy: 'best' } },
+        { titleIncludes: ['课程的难度', '课程难度', '实验内容难度', '课程内容难度', '难易程度', '课程的内容', '课程内容多少', '内容多少', '课程的进度', '课程进度', '教学进度'], action: { strategy: 'contains', keyword: '适中,适合' } },
+        { titleIncludes: ['上课形式', '授课形式'], action: { strategy: 'contains', keyword: 'PPT为主' } },
+        { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'], action: { strategy: 'contains', keyword: '作业反馈' } },
+        { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'], action: { strategy: 'contains', keyword: '师生交流' } },
+        { titleIncludes: ['练习的时间', '课外练习'], action: { strategy: 'contains', keyword: '1-2小时' } },
+        { titleIncludes: ['课外时间', '课外每周', '学习投入'], action: { strategy: 'contains', keyword: '2-3小时' } }
       ]
     }
   ];
@@ -143,10 +157,13 @@
     return isLegacyDefault(stored) ? DEFAULT_RULESET : stored;
   }
 
-  function matchRule(question, rules) {
+  function matchRule(question, rules, context) {
+    const courseName = String((context && context.courseName) || '');
     for (const rule of rules) {
       if (!rule || rule.enabled === false) continue;
       const kws = (rule.match && rule.match.titleIncludes) || [];
+      const courseKws = (rule.match && rule.match.courseIncludes) || [];
+      if (courseKws.length > 0 && !courseKws.some(k => courseName.includes(k))) continue;
       if (kws.length > 0 && kws.some(k => question.title.includes(k))) return rule;
     }
     return null;
@@ -199,10 +216,10 @@
     return res;
   }
 
-  function resolveAnswers(questions, ruleset) {
+  function resolveAnswers(questions, ruleset, context) {
     const rules = (ruleset && ruleset.rules) || [];
     const unmatched = (ruleset && ruleset.unmatchedStrategy) || 'highlight';
-    return (questions || []).map(q => resolveOne(q, matchRule(q, rules), unmatched));
+    return (questions || []).map(q => resolveOne(q, matchRule(q, rules, context), unmatched));
   }
 
   const Engine = { cleanTitle, DEFAULT_RULESET, BEST_WORDS, getRuleset, matchRule, bestOptionIndex, resolveAnswers };
@@ -225,6 +242,7 @@ window.SELECTORS = {
   disabledLabel: '.ant-radio-wrapper-disabled, .ant-checkbox-wrapper-disabled',
   activeTeacher: ".ant-tabs-tab-active, [role='tab'][aria-selected='true']",
   teacherTab: '[role="tab"]',
+  courseTitle: "[class*='task_desc_wrap']",
   nextCourseText: '下一课程',
   taskTable: '.ant-tabs-tabpane-active .ant-table',
   taskNextPage: '.ant-pagination-next',
@@ -292,15 +310,22 @@ window.SELECTORS = {
     return label.matches(S.disabledLabel) || !input || input.disabled;
   }
 
+  function courseName() {
+    if (!S.courseTitle) return '';
+    return [...document.querySelectorAll(S.courseTitle)].filter(isVisible)
+      .map(el => el.textContent).join(' ').replace(/\s+/g, '');
+  }
+
   function capture() {
     const entries = extractQuestions();
-    const context = location.href + [...document.querySelectorAll(S.activeTeacher)]
+    const course = courseName();
+    const context = location.href + '|' + course + '|' + [...document.querySelectorAll(S.activeTeacher)]
       .map(el => el.textContent).join('|');
     const signature = JSON.stringify(entries.map(c => c.question));
     const button = submitButton();
     const values = JSON.stringify(entries.map(c => c.inputEl ? c.inputEl.value :
       c.optionEls.map(el => !!el.querySelector('input')?.checked)));
-    return { entries, context, signature, button, buttonText: button?.textContent, values };
+    return { entries, courseName: course, context, signature, button, buttonText: button?.textContent, values };
   }
 
   function sameForm(a, b, checkButtonText = true) {
@@ -328,7 +353,7 @@ window.SELECTORS = {
     catch { return { ok: false, reason: 'storage-error' }; }
     if (!isCurrent(snapshot)) return { ok: false, reason: 'page-changed' };
     const ruleset = Engine.getRuleset(data.ruleset);
-    const answers = Engine.resolveAnswers(snapshot.entries.map(c => c.question), ruleset);
+    const answers = Engine.resolveAnswers(snapshot.entries.map(c => c.question), ruleset, { courseName: snapshot.courseName });
     return { ok: true, snapshot, answers, ruleset };
   }
 
@@ -1246,6 +1271,10 @@ function row(rule) {
   tr.querySelector('.kw').value = rule.match.titleIncludes.join(',');
   tr.querySelector('.st').value = rule.action.strategy;
   tr.querySelector('.arg').value = rule.action.keyword || rule.action.text || '';
+  if (Array.isArray(rule.match.courseIncludes) && rule.match.courseIncludes.length) {
+    tr._courseIncludes = [...rule.match.courseIncludes];
+    tr.querySelector('.kw').title = '仅限课程包含：' + rule.match.courseIncludes.join('、');
+  }
   tr.querySelector('.del').onclick = () => tr.remove();
   return tr;
 }
@@ -1292,10 +1321,12 @@ document.getElementById('save').onclick = async () => {
     const action = { strategy };
     if (strategy === 'contains') action.keyword = arg;
     if (strategy === 'fillText') action.text = arg;
+    const match = { titleIncludes: tr.querySelector('.kw').value.split(',').map(s => s.trim()).filter(Boolean) };
+    if (Array.isArray(tr._courseIncludes) && tr._courseIncludes.length) match.courseIncludes = [...tr._courseIncludes];
     return {
       id: 'r' + Math.random().toString(36).slice(2, 8),
       enabled: tr.querySelector('.en').checked,
-      match: { titleIncludes: tr.querySelector('.kw').value.split(',').map(s => s.trim()).filter(Boolean) },
+      match,
       action
     };
   }).filter(r => r.match.titleIncludes.length > 0);

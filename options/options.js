@@ -15,6 +15,10 @@ function row(rule) {
   tr.querySelector('.kw').value = rule.match.titleIncludes.join(',');
   tr.querySelector('.st').value = rule.action.strategy;
   tr.querySelector('.arg').value = rule.action.keyword || rule.action.text || '';
+  if (Array.isArray(rule.match.courseIncludes) && rule.match.courseIncludes.length) {
+    tr._courseIncludes = [...rule.match.courseIncludes];
+    tr.querySelector('.kw').title = '仅限课程包含：' + rule.match.courseIncludes.join('、');
+  }
   tr.querySelector('.del').onclick = () => tr.remove();
   return tr;
 }
@@ -61,10 +65,12 @@ document.getElementById('save').onclick = async () => {
     const action = { strategy };
     if (strategy === 'contains') action.keyword = arg;
     if (strategy === 'fillText') action.text = arg;
+    const match = { titleIncludes: tr.querySelector('.kw').value.split(',').map(s => s.trim()).filter(Boolean) };
+    if (Array.isArray(tr._courseIncludes) && tr._courseIncludes.length) match.courseIncludes = [...tr._courseIncludes];
     return {
       id: 'r' + Math.random().toString(36).slice(2, 8),
       enabled: tr.querySelector('.en').checked,
-      match: { titleIncludes: tr.querySelector('.kw').value.split(',').map(s => s.trim()).filter(Boolean) },
+      match,
       action
     };
   }).filter(r => r.match.titleIncludes.length > 0);
