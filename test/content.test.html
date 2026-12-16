@@ -56,7 +56,7 @@ window.chrome={storage:{sync:{get:async()=>storageGet?storageGet():({ruleset})}}
     await send('CLEAR');assert(!area.querySelector('.ugh-mark'),'清除');
   });
   await test('切换问卷后重新提取，按label取选项，不依赖width样式',async()=>{
-    form();await send('GET_STATUS');const inputs=form({title:'新的难度题'});
+    form();await send('GET_STATUS');const inputs=form({title:'新的难度题',options:['过难','偏易']});
     assert((await send('GET_STATUS')).matched===0,'题干更新');
     await send('APPLY');assert(inputs.every(el=>!el.checked),'旧规则未作用于新题');
     form();assert((await send('APPLY')).filled===1,'新问卷填选');

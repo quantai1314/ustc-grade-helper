@@ -84,12 +84,12 @@
     <thead><tr><th scope="col">启用</th><th scope="col">题目包含</th><th scope="col">填写策略</th><th scope="col">策略参数</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
     <tbody id="rules"></tbody>
   </table>
-  <div class="row add-rule"><button id="add" class="ghost" type="button">+ 添加规则</button><span class="field-help">选「包含关键词」或「填充文本」时填写策略参数。</span></div>
+  <div class="row add-rule"><button id="add" class="ghost" type="button">+ 添加规则</button><span class="field-help">选「包含关键词」时可用英文逗号分隔多个备选词；选「填充文本」时填写文本。</span></div>
   <div class="row fallback-setting">
-    <div><label class="fallback-label" for="unmatched">未匹配的必答题</label><p class="field-help" id="unmatched-help">没有命中上述规则时，如何处理必答题。</p></div>
+    <div><label class="fallback-label" for="unmatched">未匹配的必答题</label><p class="field-help" id="unmatched-help">没有命中上述规则时，如何处理必答题（仅对识别出评价量表的必答题生效，选答题仍留空）。</p></div>
     <select id="unmatched" aria-describedby="unmatched-help">
-      <option value="highlight">仅高亮提醒，手动填写（默认）</option>
-      <option value="best">自动选最高档选项</option>
+      <option value="best">自动选最高档选项（默认）</option>
+      <option value="highlight">仅高亮提醒，手动填写</option>
     </select>
   </div>
   <div class="row options-actions">

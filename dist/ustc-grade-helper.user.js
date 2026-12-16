@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         USTC评教助手
 // @namespace    https://greasyfork.org/users/1573189
-// @version      1.2.3
+// @version      1.3.0
 // @description  中科大评教问卷完整模板速填，保留手动答案，显示全部题目和必答进度，支持拖动入口及一键逐教师逐课程提交，可随时停止。
 // @author       quantai1314
 // @match        https://tqm.ustc.edu.cn/index.html*
@@ -43,55 +43,104 @@
 
 // 来源：本项目 content/engine.js
 // 纯逻辑模块：不访问 DOM，可被 content script 与 Node 测试共用。
+// 已实测适配测评批次：
+// - 2026-10：2026秋季学期学生期中评价（12题通用问卷）
+// - 2026-12：2026秋季学期学生期末评教（理论课/实验课/体育课/思政课 + 理论课助教/实验课助教，共6套问卷）
 (function (global) {
   'use strict';
 
+  // 按档位从高到低排列；单字/易误伤词（会、全部等）通过 EXACT_BEST_WORDS 仅整词匹配。
   const BEST_WORDS = [
-    '非常满意', '非常好', '很满意', '很好', '优秀', '非常同意',
-    '满意', '好', '比较满意', '较满意', '比较好', '较好', '良好', '同意',
+    '非常满意', '非常好', '很满意', '很好', '优秀', '非常同意', '完全符合', '非常符合', '很符合',
+    '非常认真', '非常充分', '非常扎实', '非常清晰',
+    '满意', '好', '比较满意', '较满意', '比较好', '较好', '良好', '同意', '比较符合', '较符合', '符合',
+    '认真', '充分', '扎实', '清晰',
     '一般', '中等', '合格',
-    '不太满意', '不满意', '不太好', '不好', '不同意', '较差', '差',
-    '非常不满意', '非常不好', '非常不同意', '非常差', '很差'
+    '不太满意', '不满意', '不太好', '不好', '不同意', '不符合', '较差', '差',
+    '非常不满意', '非常不好', '非常不同意', '非常不符合', '完全不符合', '非常差', '很差'
   ];
 
+  // 去除选项前缀标号（如 A. / 1、）后整词匹配的评价词，避免“社会”“体会”等误命中“会”。
+  const EXACT_BEST_WORDS = new Map([
+    ['会', 0],
+    ['全部', 0],
+    ['可能会', 13],
+    ['多数', 13]
+  ]);
+
   function cleanTitle(raw) {
-    let s = String(raw || '').replace(/ /g, ' ');
+    let s = String(raw || '').replace(/\u00a0/g, ' ');
     s = s.replace(/\s+/g, '');
     if (s[0] === '*') s = s.slice(1);
-    s = s.replace(/^\d+[.、．]/, '');
-    s = s.replace(/[(（](单选题|多选题|主观题|问答题|简答题|填空题)[)）]\s*$/, '');
+    s = s.replace(/^\d+[.、．]/, '').replace(/^\d{1,2}(?=[\u4e00-\u9fa5])/, '');
+    s = s.replace(/[(（](?:单选题|多选题|主观题|问答题|简答题|填空题)(?:\d+(?:\.\d+)?分)?[)）]/g, '');
     return s;
   }
 
+  // 默认规则覆盖 2026秋季期中（12题）与 2026秋季期末（6套问卷）中的特例题；
+  // 其余必答评分量表题由 unmatchedStrategy: 'best' 依据选项语义自动选最高档，选答题与未知选项结构留空。
   const DEFAULT_RULESET = {
     rules: [
-      { id: 'default-overall', enabled: true, match: { titleIncludes: ['总体评价', '总体满意', '满意度'] }, action: { strategy: 'best' } },
+      { id: 'default-overall', enabled: true, match: { titleIncludes: ['总体评价', '总体满意', '整体评价', '综合表现', '满意度'] }, action: { strategy: 'best' } },
       { id: 'default-materials', enabled: true, match: { titleIncludes: ['教材', '讲义'] }, action: { strategy: 'best' } },
-      { id: 'default-balanced', enabled: true, match: { titleIncludes: ['课程的难度', '课程难度', '难易程度', '课程的内容', '课程内容多少', '内容多少', '课程的进度', '课程进度', '教学进度'] }, action: { strategy: 'contains', keyword: '适中' } },
+      { id: 'default-balanced', enabled: true, match: { titleIncludes: ['课程的难度', '课程难度', '实验内容难度', '课程内容难度', '难易程度', '课程的内容', '课程内容多少', '内容多少', '课程的进度', '课程进度', '教学进度'] }, action: { strategy: 'contains', keyword: '适中,适合' } },
       { id: 'default-class-format', enabled: true, match: { titleIncludes: ['上课形式', '授课形式'] }, action: { strategy: 'contains', keyword: 'PPT为主' } },
       { id: 'default-ta-improvement', enabled: true, match: { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'] }, action: { strategy: 'contains', keyword: '作业反馈' } },
       { id: 'default-teacher-improvement', enabled: true, match: { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'] }, action: { strategy: 'contains', keyword: '师生交流' } },
-      { id: 'default-weekly-time', enabled: true, match: { titleIncludes: ['课外时间'] }, action: { strategy: 'contains', keyword: '1-2小时' } }
+      { id: 'default-pe-weekly-time', enabled: true, match: { titleIncludes: ['练习的时间', '课外练习'] }, action: { strategy: 'contains', keyword: '1-2小时' } },
+      { id: 'default-weekly-time', enabled: true, match: { titleIncludes: ['课外时间', '课外每周', '学习投入'] }, action: { strategy: 'contains', keyword: '2-3小时' } }
     ],
-    unmatchedStrategy: 'highlight'
+    unmatchedStrategy: 'best'
   };
+
+  // 历史默认模板指纹：用于将未修改过的旧默认无缝升级到当前默认，自定义规则保持不覆盖。
+  const LEGACY_DEFAULTS = [
+    {
+      unmatchedStrategy: 'highlight',
+      rules: [
+        { titleIncludes: ['总体评价', '总体满意', '满意度'], action: { strategy: 'best' } }
+      ]
+    },
+    {
+      unmatchedStrategy: 'highlight',
+      rules: [
+        { titleIncludes: ['总体评价', '总体满意', '满意度'], action: { strategy: 'best' } },
+        { titleIncludes: ['教材', '讲义'], action: { strategy: 'best' } },
+        { titleIncludes: ['课程的难度', '课程难度', '难易程度', '课程的内容', '课程内容多少', '内容多少', '课程的进度', '课程进度', '教学进度'], action: { strategy: 'contains', keyword: '适中' } },
+        { titleIncludes: ['上课形式', '授课形式'], action: { strategy: 'contains', keyword: 'PPT为主' } },
+        { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'], action: { strategy: 'contains', keyword: '作业反馈' } },
+        { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'], action: { strategy: 'contains', keyword: '师生交流' } },
+        { titleIncludes: ['课外时间'], action: { strategy: 'contains', keyword: '1-2小时' } }
+      ]
+    }
+  ];
+
+  function sameRule(storedRule, legacyRule) {
+    if (!storedRule || (storedRule.enabled !== true && storedRule.enabled !== undefined)) return false;
+    if (!Object.keys(storedRule).every(key => ['id', 'enabled', 'match', 'action'].includes(key))) return false;
+    if (!storedRule.match || !Object.keys(storedRule.match).every(key => key === 'titleIncludes')) return false;
+    const keywords = storedRule.match.titleIncludes;
+    if (!Array.isArray(keywords) || new Set(keywords).size !== legacyRule.titleIncludes.length) return false;
+    if (!keywords.every(word => legacyRule.titleIncludes.includes(word))) return false;
+    const actionKeys = Object.keys(legacyRule.action);
+    if (!storedRule.action || Object.keys(storedRule.action).length !== actionKeys.length) return false;
+    return actionKeys.every(key => storedRule.action[key] === legacyRule.action[key]);
+  }
+
+  function isLegacyDefault(stored) {
+    if (!stored || typeof stored !== 'object' || !Array.isArray(stored.rules)) return false;
+    if (!Object.keys(stored).every(key => ['rules', 'unmatchedStrategy'].includes(key))) return false;
+    return LEGACY_DEFAULTS.some(legacy =>
+      stored.unmatchedStrategy === legacy.unmatchedStrategy &&
+      stored.rules.length === legacy.rules.length &&
+      stored.rules.every((rule, index) => sameRule(rule, legacy.rules[index]))
+    );
+  }
 
   function getRuleset(stored) {
     if (stored === null || stored === undefined) return DEFAULT_RULESET;
     // 旧编辑器保存时会重建随机 id，只比较旧默认的实际匹配和动作。
-    const rule = Array.isArray(stored.rules) && stored.rules.length === 1 ? stored.rules[0] : null;
-    const keywords = rule && rule.match && rule.match.titleIncludes;
-    const oldKeywords = ['总体评价', '总体满意', '满意度'];
-    const originalDefault = stored.unmatchedStrategy === 'highlight' && rule &&
-      (rule.enabled === true || rule.enabled === undefined) &&
-      Object.keys(stored).every(key => ['rules', 'unmatchedStrategy'].includes(key)) &&
-      Object.keys(rule).every(key => ['id', 'enabled', 'match', 'action'].includes(key)) &&
-      Object.keys(rule.match || {}).every(key => key === 'titleIncludes') &&
-      Array.isArray(keywords) && new Set(keywords).size === oldKeywords.length &&
-      keywords.every(word => oldKeywords.includes(word)) &&
-      rule.action && rule.action.strategy === 'best' &&
-      Object.keys(rule.action).every(key => key === 'strategy');
-    return originalDefault ? DEFAULT_RULESET : stored;
+    return isLegacyDefault(stored) ? DEFAULT_RULESET : stored;
   }
 
   function matchRule(question, rules) {
@@ -107,6 +156,12 @@
     let best = -1;
     let bestRank = Infinity;
     options.forEach((text, index) => {
+      const bare = String(text || '').replace(/^[A-Za-z0-9]+[.、．)）\s]+/, '').trim();
+      if (EXACT_BEST_WORDS.has(bare)) {
+        const rank = EXACT_BEST_WORDS.get(bare);
+        if (rank < bestRank) { best = index; bestRank = rank; }
+        return;
+      }
       // 先识别最长的完整评价词，避免“不满意”被其中的“满意”覆盖。
       const words = BEST_WORDS.filter(word => text.includes(word))
         .sort((a, b) => b.length - a.length);
@@ -131,9 +186,15 @@
       const i = bestOptionIndex(question.options);
       if (i >= 0) res.optionIndexes.push(i);
     } else if (strategy === 'contains') {
-      const kw = (rule && rule.action.keyword) || '';
-      question.options.forEach((t, i) => { if (kw && t.includes(kw)) res.optionIndexes.push(i); });
-      if (question.type === 'single' && res.optionIndexes.length > 1) res.optionIndexes = [res.optionIndexes[0]];
+      const kws = String((rule && rule.action.keyword) || '').split(',').map(s => s.trim()).filter(Boolean);
+      if (question.type === 'single') {
+        for (const kw of kws) {
+          const i = question.options.findIndex(t => t.includes(kw));
+          if (i >= 0) { res.optionIndexes.push(i); break; }
+        }
+      } else {
+        question.options.forEach((t, i) => { if (kws.some(kw => t.includes(kw))) res.optionIndexes.push(i); });
+      }
     }
     return res;
   }
@@ -412,9 +473,29 @@ window.SELECTORS = {
     return location.href + '|' + (active ? tabs.indexOf(active) + ':' + compact(active.textContent) : 'current');
   }
   function taskScope(hash = location.hash) {
-    // The course segment may change; the evaluation task and semester must not.
-    const match = hash.match(/^(#\/my-task\/answer\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+)\/[^/?]+\/([^/?]+)(\?[^#]*)?$/);
+    // 同一评价任务中，问卷类别号（如期末 7=理论 / 9=实验 / 11=体育 / 12=思政）和课程号会变化；
+    // 学校、状态、任务类型、末尾任务 ID 和学期必须保持一致。
+    const match = hash.match(/^(#\/my-task\/answer\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+)\/[^/]+\/[^/?]+\/([^/?]+)(\?[^#]*)?$/);
     return match ? match[1] + '/' + match[2] + (match[3] || '') : null;
+  }
+  function detailsScope(hash = location.hash) {
+    const match = hash.match(/^(#\/my-task\/details\/[^/]+\/[^/]+\/[^/]+\/[^/]+)\/[^/?]+\/([^/?]+)(\?[^#]*)?$/);
+    return match ? match[1] + '/' + match[2] + (match[3] || '') : null;
+  }
+  function isDetailsPage(detailsTarget, href = location.href) {
+    if (!detailsTarget) return false;
+    try {
+      const url = new URL(href, location.href);
+      if (url.origin !== location.origin) return false;
+      return detailsTarget.scope ? detailsScope(url.hash) === detailsTarget.scope : url.href === detailsTarget.href;
+    } catch { return false; }
+  }
+  function findDetailsLink(detailsTarget) {
+    return [...document.querySelectorAll('a[href]')].find(el => {
+      if (el.origin !== location.origin || !el.hash.startsWith('#/my-task/details/')) return false;
+      if (!detailsTarget) return true;
+      return detailsTarget.scope ? detailsScope(el.hash) === detailsTarget.scope : el.href === detailsTarget.href;
+    });
   }
   function isTaskTransition(scope) {
     // The platform remounts the next course through /middle-page/<encoded route>.
@@ -429,11 +510,11 @@ window.SELECTORS = {
   function loading() {
     return [...document.querySelectorAll(S.loading)].some(isVisible);
   }
-  async function waitReady(id, scope, changed, detailsUrl = null) {
+  async function waitReady(id, scope, changed, detailsTarget = null) {
     const start = Date.now();
     let stable = null, since = 0;
     while (batchActive(id)) {
-      if (detailsUrl && location.href === detailsUrl) return null;
+      if (detailsTarget && isDetailsPage(detailsTarget)) return null;
       const transitioning = isTaskTransition(scope);
       if (!transitioning && taskScope() !== scope) fail('left-task');
       const now = capture();
@@ -450,7 +531,7 @@ window.SELECTORS = {
   function notices(selector) {
     return [...document.querySelectorAll(selector)].filter(isVisible);
   }
-  async function confirmSubmission(id, oldButton, oldNotices, scope, detailsUrl) {
+  async function confirmSubmission(id, oldButton, oldNotices, scope, detailsTarget) {
     const start = Date.now();
     const clickedButtons = new Map();
     let received = false;
@@ -462,7 +543,7 @@ window.SELECTORS = {
         await wait();
         continue;
       }
-      if (location.href !== detailsUrl && taskScope() !== scope) fail('left-task');
+      if (!isDetailsPage(detailsTarget) && taskScope() !== scope) fail('left-task');
       if (notices(S.submitError).some(el => compact(el.textContent) && oldNotices.get(el) !== el.textContent)) fail('submission-failed');
       const dialogs = notices(S.submitDialog).filter(el => oldNotices.get(el) !== el.textContent);
       const successDialogs = dialogs.filter(el => successText(el.textContent));
@@ -492,10 +573,10 @@ window.SELECTORS = {
     }
     fail('stopped');
   }
-  async function nextPendingCourse(id, detailsUrl, attempted, scope) {
+  async function nextPendingCourse(id, detailsTarget, attempted, scope) {
     batch.phase = 'checking-task';
-    if (location.href !== detailsUrl) {
-      const link = [...document.querySelectorAll('a[href]')].find(el => el.href === detailsUrl);
+    if (!isDetailsPage(detailsTarget)) {
+      const link = findDetailsLink(detailsTarget);
       if (!link) fail('navigation-unavailable');
       link.click();
     }
@@ -505,12 +586,12 @@ window.SELECTORS = {
       const start = Date.now();
       let rows, table, fingerprint = '', since = Date.now();
       while (batchActive(id)) {
-        if (location.href !== detailsUrl) { if (Date.now() - start > 20000) fail('left-task'); }
+        if (!isDetailsPage(detailsTarget)) { if (Date.now() - start > 20000) fail('left-task'); }
         table = [...document.querySelectorAll(S.taskTable)].find(isVisible);
         rows = table ? [...table.querySelectorAll('tbody tr[data-row-key]')].filter(isVisible) : [];
         const value = table?.textContent;
         if (value !== fingerprint || loading()) { fingerprint = value; since = Date.now(); }
-        if (location.href === detailsUrl && table && !loading() && Date.now() - since >= 600) break;
+        if (isDetailsPage(detailsTarget) && table && !loading() && Date.now() - since >= 600) break;
         if (Date.now() - start > 20000) fail('navigation-timeout');
         await wait();
       }
@@ -527,7 +608,7 @@ window.SELECTORS = {
         attempted.add(rowKey);
         action.click();
         const navigationStart = Date.now();
-        while (batchActive(id) && location.href === detailsUrl) {
+        while (batchActive(id) && isDetailsPage(detailsTarget)) {
           if (Date.now() - navigationStart > 20000) fail('navigation-timeout');
           await wait();
         }
@@ -551,14 +632,14 @@ window.SELECTORS = {
     }
     fail('stopped');
   }
-  async function runBatch(id, scope, detailsUrl) {
+  async function runBatch(id, scope, detailsTarget) {
     const visited = new Set();
     const courses = new Set([location.href]);
     const attemptedCourses = new Set();
     try {
       while (batchActive(id)) {
-        if (detailsUrl && location.href === detailsUrl) {
-          if (!await nextPendingCourse(id, detailsUrl, attemptedCourses, scope)) { batch.phase = 'completed'; break; }
+        if (detailsTarget && isDetailsPage(detailsTarget)) {
+          if (!await nextPendingCourse(id, detailsTarget, attemptedCourses, scope)) { batch.phase = 'completed'; break; }
         }
         await waitReady(id, scope);
         const key = questionnaireKey();
@@ -570,7 +651,7 @@ window.SELECTORS = {
             const oldNotices = new Map(notices(S.submitSuccess + ',' + S.submitError + ',' + S.submitDialog).map(el => [el, el.textContent]));
             const result = await apply(true, false, id);
             if (!result.ok || !result.submitted) fail(result.reason || 'submission-unconfirmed');
-            const continuation = await confirmSubmission(id, button, oldNotices, scope, detailsUrl);
+            const continuation = await confirmSubmission(id, button, oldNotices, scope, detailsTarget);
             if (!batchActive(id)) fail('stopped');
             batch.completed++;
             visited.add(key);
@@ -579,7 +660,7 @@ window.SELECTORS = {
               const old = continuation.old;
               // Changing the old button to "submitted" does not prove that the
               // next questionnaire has loaded. Require changed fields or nodes.
-              await waitReady(id, scope, now => now.context !== old.context && !sameForm(now, old, false), detailsUrl);
+              await waitReady(id, scope, now => now.context !== old.context && !sameForm(now, old, false), detailsTarget);
               continue;
             }
             // Some platform versions advance immediately after a successful submit.
@@ -599,16 +680,16 @@ window.SELECTORS = {
         const nextCourse = [...document.querySelectorAll('button')]
           .find(el => isVisible(el) && compact(el.textContent) === S.nextCourseText);
         if (!nextCourse || nextCourse.disabled || nextCourse.getAttribute('aria-disabled') === 'true') {
-          if (detailsUrl && await nextPendingCourse(id, detailsUrl, attemptedCourses, scope)) continue;
+          if (detailsTarget && await nextPendingCourse(id, detailsTarget, attemptedCourses, scope)) continue;
           batch.phase = 'completed'; batch.reason = null; break;
         }
         batch.phase = 'next-course';
         const oldUrl = location.href, oldForm = capture();
         nextCourse.click();
-        const nextForm = await waitReady(id, scope, now => location.href !== oldUrl && !sameForm(now, oldForm), detailsUrl);
+        const nextForm = await waitReady(id, scope, now => location.href !== oldUrl && !sameForm(now, oldForm), detailsTarget);
         if (!nextForm) continue;
         if (courses.has(location.href)) {
-          if (detailsUrl && await nextPendingCourse(id, detailsUrl, attemptedCourses, scope)) continue;
+          if (detailsTarget && await nextPendingCourse(id, detailsTarget, attemptedCourses, scope)) continue;
           batch.phase = 'completed'; batch.reason = null; break;
         }
         courses.add(location.href);
@@ -626,14 +707,14 @@ window.SELECTORS = {
     if (batch.running) return { ok: true, batch: { ...batch } };
     if (applying) return { ok: false, reason: 'busy' };
     if (!extractQuestions().length) return { ok: false, reason: 'no-questionnaire' };
-    const detailsUrl = [...document.querySelectorAll('a[href]')]
-      .find(el => el.origin === location.origin && el.hash.startsWith('#/my-task/details/'))?.href;
-    if (!detailsUrl) return { ok: false, reason: 'navigation-unavailable' };
+    const detailsLink = findDetailsLink();
+    if (!detailsLink) return { ok: false, reason: 'navigation-unavailable' };
+    const detailsTarget = { href: detailsLink.href, scope: detailsScope(detailsLink.hash) };
     const scope = taskScope();
     if (!scope) return { ok: false, reason: 'navigation-unavailable' };
     Object.assign(batch, { running: true, phase: 'filling', completed: 0, skipped: 0, reason: null });
     const id = ++batchRunId;
-    runBatch(id, scope, detailsUrl);
+    runBatch(id, scope, detailsTarget);
     return { ok: true, batch: { ...batch } };
   }
   function stopBatch(reason = 'stopped') {
@@ -936,7 +1017,7 @@ function createShell(popupHtml, optionsHtml) {
   const marks = document.createElement('style');
   marks.textContent = ".ugh-mark { outline: 3px solid #faad14 !important; outline-offset: 2px; border-radius: 4px; }\n.ugh-mark-text { outline: 3px dashed #faad14 !important; outline-offset: 2px; }\n";
   document.head.appendChild(marks);
-  shell = createShell("<style>\n  .ugh-popup { width: auto; margin: 0; padding: 18px; box-sizing: border-box; background: #fff; color: #21304a; font: 13px/1.6 \"Segoe UI\", \"Microsoft YaHei\", sans-serif; }\n  .ugh-popup * { box-sizing: border-box; }\n  .ugh-popup [hidden] { display: none !important; }\n  .ugh-popup .hero { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }\n  .ugh-popup .app-icon { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid #dce6fb; border-radius: 12px; background: #eff4ff; color: #365fce; flex-shrink: 0; }\n  .ugh-popup h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.4px; line-height: 1.4; }\n  .ugh-popup .subtitle { margin: 3px 0 0; color: #63728a; font-size: 12px; }\n  .ugh-popup .status-card { padding: 14px 16px; border: 1px solid #dfe7f4; border-radius: 12px; background: #f5f8ff; }\n  .ugh-popup .status-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #51627d; font-size: 12px; font-weight: 600; }\n  .ugh-popup #counter { color: #365fce; font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: -1px; font-variant-numeric: tabular-nums; }\n  .ugh-popup progress { display: block; appearance: none; width: 100%; height: 6px; margin: 12px 0 10px; border: 0; border-radius: 8px; overflow: hidden; background: #e1e8f5; accent-color: #4169d5; }\n  .ugh-popup progress::-webkit-progress-bar { background: #e1e8f5; border-radius: 8px; }\n  .ugh-popup progress::-webkit-progress-value { background: #4169d5; border-radius: 8px; }\n  .ugh-popup progress::-moz-progress-bar { background: #4169d5; border-radius: 8px; }\n  .ugh-popup .stat { color: #425570; font-size: 12px; }\n  .ugh-popup .warn { color: #945c1e; }\n  .ugh-popup #coverage { color: #62728b; font-size: 12px; margin-top: 3px; }\n  .ugh-popup #unmatched { font-size: 12px; color: #885619; background: #fff8eb; border-radius: 6px; padding: 7px 9px; max-height: 84px; overflow: auto; overflow-wrap: anywhere; margin-top: 9px; }\n  .ugh-popup #unmatched:empty { display: none; }\n  .ugh-popup .preset { margin: 16px 0; }\n  .ugh-popup .preset-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }\n  .ugh-popup #preset-name { font-size: 13px; font-weight: 600; }\n  .ugh-popup .chips { display: flex; flex-wrap: wrap; gap: 6px; }\n  .ugh-popup .chips span { padding: 4px 8px; border: 1px solid #e8ecf3; border-radius: 6px; background: #f8f9fc; color: #53627b; font-size: 12px; }\n  .ugh-popup .chips b { color: #304766; font-weight: 600; }\n  .ugh-popup .preset-caption { margin: 8px 0 0; color: #63728a; font-size: 12px; }\n  .ugh-popup button { font: inherit; cursor: pointer; border-radius: 9px; }\n  .ugh-popup :focus-visible { outline: 3px solid #a8bff7; outline-offset: 3px; }\n  .ugh-popup button:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }\n  .ugh-popup #settings { padding: 3px 0 3px 8px; border: 0; background: transparent; color: #365fce; font-size: 12px; }\n  .ugh-popup #settings:hover:not(:disabled) { text-decoration: underline; }\n  .ugh-popup #apply { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 45px; padding: 10px 12px; border: 1px solid #365fce; background: #3f66d5; color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 3px 8px #294caa1a; }\n  .ugh-popup #apply:hover:not(:disabled) { background: #3156bc; }\n  .ugh-popup .action-hint { margin: 7px 0 0; text-align: center; color: #62728b; font-size: 12px; }\n  .ugh-popup #msg { margin: 10px 0 0; padding: 9px 11px; border-radius: 7px; background: #edf4ff; font-size: 12px; color: #34558e; overflow-wrap: anywhere; }\n  .ugh-popup #msg:empty { display: none; }\n  .ugh-popup .batch-section { margin-top: 16px; padding: 13px; border: 1px solid #e3e8f0; border-radius: 10px; }\n  .ugh-popup .batch-actions { display: flex; align-items: stretch; gap: 8px; }\n  .ugh-popup #batch { flex: 1; min-width: 0; min-height: 38px; padding: 7px 10px; border: 1px solid #cfdbf6; background: #f0f4ff; color: #3658b3; font-size: 13px; font-weight: 600; }\n  .ugh-popup #batch:hover:not(:disabled) { background: #e5edff; }\n  .ugh-popup #stop-batch { padding: 7px 13px; border: 1px solid #e7bdb6; background: #fff4f1; color: #a33e2d; font-size: 13px; font-weight: 600; }\n  .ugh-popup #stop-batch:hover:not(:disabled) { background: #ffe8e2; }\n  .ugh-popup .batch-note { margin: 8px 0 0; color: #63728a; font-size: 12px; }\n  .ugh-popup #batch-state { margin: 9px 0 0; padding-top: 9px; border-top: 1px solid #e6ebf4; color: #425570; font-size: 12px; overflow-wrap: anywhere; }\n  .ugh-popup #batch-state:empty { display: none; }\n  .ugh-popup #batch-state.running { color: #365fce; }\n  .ugh-popup #batch-state.completed { color: #22734e; }\n  .ugh-popup #batch-state.error { color: #a33e2d; }\n  .ugh-popup details { margin-top: 14px; }\n  .ugh-popup summary { min-height: 30px; align-items: center; color: #53627b; cursor: pointer; font-size: 12px; list-style: none; display: flex; justify-content: space-between; }\n  .ugh-popup summary::-webkit-details-marker { display: none; }\n  .ugh-popup summary::after { content: '⌄'; font-size: 17px; line-height: 1; }\n  .ugh-popup details[open] summary::after { content: '⌃'; }\n  .ugh-popup .secondary-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }\n  .ugh-popup .secondary-actions button { min-height: 36px; padding: 7px; border: 1px solid #dce3ed; background: #fff; color: #4c5f7c; font-size: 12px; }\n  .ugh-popup .secondary-actions button:hover:not(:disabled) { background: #f4f7fd; }\n  .ugh-popup #refill { grid-column: 1 / -1; }\n  .ugh-popup .auto { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; color: #63728a; font-size: 12px; cursor: pointer; }\n  .ugh-popup input { accent-color: #4169d5; margin: 3px 0 0; flex-shrink: 0; }\n  @media (prefers-reduced-motion: no-preference) { .ugh-popup button { transition: background .15s, box-shadow .15s; } .ugh-popup progress::-webkit-progress-value { transition: width .2s; } }\n</style>\n  <header class=\"hero\">\n    <div class=\"app-icon\" aria-hidden=\"true\"><svg width=\"23\" height=\"23\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M9 5H6a2 2 0 0 0-2 2v13h16V7a2 2 0 0 0-2-2h-3M9 3h6v4H9V3Z\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linejoin=\"round\"/><path d=\"m8 13 3 3 5-6\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></div>\n    <div><h1>USTC评教助手</h1><p class=\"subtitle\">按实际评价填写，提交前请核对</p></div>\n  </header>\n  <section class=\"status-card\" aria-label=\"当前问卷进度\">\n    <div class=\"status-top\"><span>当前问卷 · 已填写</span><strong id=\"counter\">—/—</strong></div>\n    <progress id=\"progress\" value=\"0\" max=\"1\" aria-label=\"问卷填写进度\"></progress>\n    <div class=\"stat\" id=\"status\">正在读取问卷…</div>\n    <div id=\"coverage\"></div><div id=\"unmatched\"></div>\n  </section>\n  <section class=\"preset\" aria-label=\"当前填写模板\">\n    <div class=\"preset-title\"><span id=\"preset-name\">默认模板</span><button id=\"settings\">自定义规则 <span aria-hidden=\"true\">→</span></button></div>\n    <div class=\"chips\" id=\"preset-values\"><span>评价 <b>非常好</b></span><span>难度 / 内容 / 进度 <b>适中</b></span><span>助教改进 <b>作业反馈</b></span></div>\n    <p class=\"preset-caption\" id=\"preset-caption\">PPT为主、板书为辅 · 课外1–2小时 · 教师改进：师生交流</p>\n  </section>\n  <button id=\"apply\" disabled><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\"><path d=\"m13 3-8 11h6l-1 7 9-12h-7l1-6Z\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/></svg>一键速填</button>\n  <p class=\"action-hint\">只补空白，保留已有答案 · 默认不提交</p>\n  <div id=\"msg\" role=\"status\" aria-live=\"polite\"></div>\n  <section class=\"batch-section\" aria-label=\"当前任务批量提交\">\n    <div class=\"batch-actions\"><button id=\"batch\" disabled>全部速填并提交</button><button id=\"stop-batch\" hidden disabled>停止</button></div>\n    <p class=\"batch-note\">自动提交当前任务的所有教师、课程问卷，保留已有答案；遇到缺答或失败会停止。</p>\n    <div id=\"batch-state\" role=\"status\" aria-live=\"polite\"></div>\n  </section>\n  <details>\n    <summary>更多操作</summary>\n    <div class=\"secondary-actions\">\n      <button id=\"preview\" disabled>预览待填答案</button><button id=\"clear\" disabled>清除高亮</button>\n      <button id=\"refill\" disabled>按模板重填（覆盖已有答案）</button>\n    </div>\n    <label class=\"auto\"><input type=\"checkbox\" id=\"autosubmit\" disabled> 本次填完后尝试提交，仅对下一次填选生效</label>\n  </details>\n  \n", "<style>\n  .ugh-options { color: #22344e; background: #fff; padding: 8px 20px 20px;\n    font: 13px/1.65 -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n    color-scheme: light; }\n  body.ugh-options { max-width: 820px; margin: 0; padding: 24px; }\n  .ugh-options, .ugh-options * { box-sizing: border-box; }\n  .ugh-options h1 { margin: 0 0 6px; color: #172b49; font-size: 22px; font-weight: 700; letter-spacing: -.5px; }\n  .ugh-options p { margin: 0; }\n  .ugh-options .options-intro { margin-bottom: 20px; color: #63728a; }\n  .ugh-options .options-intro strong { font-weight: 600; color: #3d506c; }\n  .ugh-options .rules-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed;\n    border: 1px solid #e0e8f3; border-radius: 12px; overflow: hidden; }\n  .ugh-options th { padding: 10px 8px; background: #f3f7fc; color: #576982; font-size: 12px;\n    font-weight: 600; text-align: left; }\n  .ugh-options th:first-child { width: 52px; text-align: center; }\n  .ugh-options th:nth-child(2) { width: 32%; }\n  .ugh-options th:nth-child(3) { width: 23%; }\n  .ugh-options th:last-child { width: 62px; }\n  .ugh-options td { padding: 11px 7px; border-top: 1px solid #e9eef6; vertical-align: middle; }\n  .ugh-options tbody tr:hover { background: #fafcff; }\n  .ugh-options .rule-enabled { text-align: center; }\n  .ugh-options .rule-toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }\n  .ugh-options .rule-toggle span, .ugh-options .rule-order { display: none; }\n  .ugh-options .rule-field { display: block; min-width: 0; }\n  .ugh-options .field-label, .ugh-options .sr-only { position: absolute; width: 1px; height: 1px;\n    padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n  .ugh-options input, .ugh-options select, .ugh-options button { font: inherit; }\n  .ugh-options input[type=text], .ugh-options select { display: block; width: 100%; min-width: 0;\n    padding: 9px 10px; border: 1px solid #d6e1ee; border-radius: 8px; background: #fff; color: #233954; }\n  .ugh-options input::placeholder { color: #8694a9; }\n  .ugh-options input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #2563eb; cursor: pointer; }\n  .ugh-options button { padding: 9px 15px; border: 1px solid #2563eb; border-radius: 8px;\n    background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }\n  .ugh-options button:hover { background: #1d4ed8; border-color: #1d4ed8; }\n  .ugh-options button.ghost { background: #fff; color: #365d8e; border-color: #d7e2ef; }\n  .ugh-options button.ghost:hover { background: #f1f6fd; border-color: #a9c2e7; color: #1d4ed8; }\n  .ugh-options button.del { padding: 6px 7px; border-color: transparent; color: #79879a; font-size: 12px; font-weight: 400; }\n  .ugh-options button.del:hover { background: #fff1f2; border-color: #fecdd3; color: #be123c; }\n  .ugh-options button:disabled, .ugh-options input:disabled, .ugh-options select:disabled { opacity: .5; cursor: default; }\n  .ugh-options :focus-visible { outline: 3px solid #aac7fb; outline-offset: 2px; }\n  .ugh-options .row { margin: 16px 0 0; }\n  .ugh-options .add-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n  .ugh-options .field-help { color: #75839a; font-size: 12px; }\n  .ugh-options .fallback-setting { display: grid; grid-template-columns: 1fr minmax(0, 290px); gap: 12px 18px;\n    align-items: center; padding: 16px; border: 1px solid #e2eaf5; border-radius: 12px; background: #f8fafd; }\n  .ugh-options .fallback-label { display: block; margin-bottom: 3px; color: #344b69; font-weight: 600; }\n  .ugh-options .options-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px;\n    padding-top: 18px; border-top: 1px solid #e8eef6; }\n  .ugh-options #msg { flex-basis: 100%; color: #4e6481; font-size: 12px; overflow-wrap: anywhere; }\n  .ugh-options #msg:empty { display: none; }\n  @media (max-width: 600px) {\n    .ugh-options { padding: 8px 16px 16px; }\n    body.ugh-options { margin: 0; padding: 20px 16px; }\n    .ugh-options .options-intro { margin-bottom: 16px; }\n    .ugh-options .rules-table { display: block; border: 0; overflow: visible; }\n    .ugh-options thead { display: none; }\n    .ugh-options tbody { display: grid; gap: 12px; counter-reset: rule; }\n    .ugh-options tbody tr { position: relative; display: grid; grid-template-columns: minmax(0, 1fr);\n      gap: 11px; padding: 13px; border: 1px solid #dfe8f4; border-radius: 12px; counter-increment: rule; }\n    .ugh-options td { display: block; min-width: 0; padding: 0; border: 0; }\n    .ugh-options .rule-enabled { display: flex; align-items: center; gap: 10px; min-height: 29px; padding-right: 52px; }\n    .ugh-options .rule-order { display: inline-flex; align-items: center; justify-content: center;\n      min-width: 25px; height: 25px; border-radius: 7px; background: #eaf2ff; color: #3564a5; font-size: 12px; font-weight: 600; }\n    .ugh-options .rule-order::before { content: counter(rule, decimal-leading-zero); }\n    .ugh-options .rule-toggle span { display: inline; color: #506580; font-size: 12px; }\n    .ugh-options .field-label { position: static; display: block; width: auto; height: auto; margin-bottom: 5px;\n      overflow: visible; clip: auto; white-space: normal; color: #657891; font-size: 12px; }\n    .ugh-options .rule-actions { position: absolute; top: 12px; right: 12px; }\n    .ugh-options .fallback-setting { grid-template-columns: minmax(0, 1fr); padding: 14px; }\n    .ugh-options .add-rule { align-items: flex-start; flex-direction: column; }\n  }\n</style>\n  <h1>规则设置</h1>\n  <p class=\"options-intro\"><strong>从上到下匹配，命中第一条后停止。</strong><br>多个题目关键词用英文逗号分隔，任一命中即可。</p>\n  <table class=\"rules-table\" aria-label=\"填写规则，按显示顺序匹配\">\n    <thead><tr><th scope=\"col\">启用</th><th scope=\"col\">题目包含</th><th scope=\"col\">填写策略</th><th scope=\"col\">策略参数</th><th scope=\"col\"><span class=\"sr-only\">操作</span></th></tr></thead>\n    <tbody id=\"rules\"></tbody>\n  </table>\n  <div class=\"row add-rule\"><button id=\"add\" class=\"ghost\" type=\"button\">+ 添加规则</button><span class=\"field-help\">选「包含关键词」或「填充文本」时填写策略参数。</span></div>\n  <div class=\"row fallback-setting\">\n    <div><label class=\"fallback-label\" for=\"unmatched\">未匹配的必答题</label><p class=\"field-help\" id=\"unmatched-help\">没有命中上述规则时，如何处理必答题。</p></div>\n    <select id=\"unmatched\" aria-describedby=\"unmatched-help\">\n      <option value=\"highlight\">仅高亮提醒，手动填写（默认）</option>\n      <option value=\"best\">自动选最高档选项</option>\n    </select>\n  </div>\n  <div class=\"row options-actions\">\n    <button id=\"save\" type=\"button\">保存规则</button>\n    <button id=\"reset\" class=\"ghost\" type=\"button\">恢复默认</button>\n    <span id=\"msg\" role=\"status\" aria-live=\"polite\"></span>\n  </div>\n  \n  \n");
+  shell = createShell("<style>\n  .ugh-popup { width: auto; margin: 0; padding: 18px; box-sizing: border-box; background: #fff; color: #21304a; font: 13px/1.6 \"Segoe UI\", \"Microsoft YaHei\", sans-serif; }\n  .ugh-popup * { box-sizing: border-box; }\n  .ugh-popup [hidden] { display: none !important; }\n  .ugh-popup .hero { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }\n  .ugh-popup .app-icon { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid #dce6fb; border-radius: 12px; background: #eff4ff; color: #365fce; flex-shrink: 0; }\n  .ugh-popup h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.4px; line-height: 1.4; }\n  .ugh-popup .subtitle { margin: 3px 0 0; color: #63728a; font-size: 12px; }\n  .ugh-popup .status-card { padding: 14px 16px; border: 1px solid #dfe7f4; border-radius: 12px; background: #f5f8ff; }\n  .ugh-popup .status-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #51627d; font-size: 12px; font-weight: 600; }\n  .ugh-popup #counter { color: #365fce; font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: -1px; font-variant-numeric: tabular-nums; }\n  .ugh-popup progress { display: block; appearance: none; width: 100%; height: 6px; margin: 12px 0 10px; border: 0; border-radius: 8px; overflow: hidden; background: #e1e8f5; accent-color: #4169d5; }\n  .ugh-popup progress::-webkit-progress-bar { background: #e1e8f5; border-radius: 8px; }\n  .ugh-popup progress::-webkit-progress-value { background: #4169d5; border-radius: 8px; }\n  .ugh-popup progress::-moz-progress-bar { background: #4169d5; border-radius: 8px; }\n  .ugh-popup .stat { color: #425570; font-size: 12px; }\n  .ugh-popup .warn { color: #945c1e; }\n  .ugh-popup #coverage { color: #62728b; font-size: 12px; margin-top: 3px; }\n  .ugh-popup #unmatched { font-size: 12px; color: #885619; background: #fff8eb; border-radius: 6px; padding: 7px 9px; max-height: 84px; overflow: auto; overflow-wrap: anywhere; margin-top: 9px; }\n  .ugh-popup #unmatched:empty { display: none; }\n  .ugh-popup .preset { margin: 16px 0; }\n  .ugh-popup .preset-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }\n  .ugh-popup #preset-name { font-size: 13px; font-weight: 600; }\n  .ugh-popup .chips { display: flex; flex-wrap: wrap; gap: 6px; }\n  .ugh-popup .chips span { padding: 4px 8px; border: 1px solid #e8ecf3; border-radius: 6px; background: #f8f9fc; color: #53627b; font-size: 12px; }\n  .ugh-popup .chips b { color: #304766; font-weight: 600; }\n  .ugh-popup .preset-caption { margin: 8px 0 0; color: #63728a; font-size: 12px; }\n  .ugh-popup button { font: inherit; cursor: pointer; border-radius: 9px; }\n  .ugh-popup :focus-visible { outline: 3px solid #a8bff7; outline-offset: 3px; }\n  .ugh-popup button:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }\n  .ugh-popup #settings { padding: 3px 0 3px 8px; border: 0; background: transparent; color: #365fce; font-size: 12px; }\n  .ugh-popup #settings:hover:not(:disabled) { text-decoration: underline; }\n  .ugh-popup #apply { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 45px; padding: 10px 12px; border: 1px solid #365fce; background: #3f66d5; color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 3px 8px #294caa1a; }\n  .ugh-popup #apply:hover:not(:disabled) { background: #3156bc; }\n  .ugh-popup .action-hint { margin: 7px 0 0; text-align: center; color: #62728b; font-size: 12px; }\n  .ugh-popup #msg { margin: 10px 0 0; padding: 9px 11px; border-radius: 7px; background: #edf4ff; font-size: 12px; color: #34558e; overflow-wrap: anywhere; }\n  .ugh-popup #msg:empty { display: none; }\n  .ugh-popup .batch-section { margin-top: 16px; padding: 13px; border: 1px solid #e3e8f0; border-radius: 10px; }\n  .ugh-popup .batch-actions { display: flex; align-items: stretch; gap: 8px; }\n  .ugh-popup #batch { flex: 1; min-width: 0; min-height: 38px; padding: 7px 10px; border: 1px solid #cfdbf6; background: #f0f4ff; color: #3658b3; font-size: 13px; font-weight: 600; }\n  .ugh-popup #batch:hover:not(:disabled) { background: #e5edff; }\n  .ugh-popup #stop-batch { padding: 7px 13px; border: 1px solid #e7bdb6; background: #fff4f1; color: #a33e2d; font-size: 13px; font-weight: 600; }\n  .ugh-popup #stop-batch:hover:not(:disabled) { background: #ffe8e2; }\n  .ugh-popup .batch-note { margin: 8px 0 0; color: #63728a; font-size: 12px; }\n  .ugh-popup #batch-state { margin: 9px 0 0; padding-top: 9px; border-top: 1px solid #e6ebf4; color: #425570; font-size: 12px; overflow-wrap: anywhere; }\n  .ugh-popup #batch-state:empty { display: none; }\n  .ugh-popup #batch-state.running { color: #365fce; }\n  .ugh-popup #batch-state.completed { color: #22734e; }\n  .ugh-popup #batch-state.error { color: #a33e2d; }\n  .ugh-popup details { margin-top: 14px; }\n  .ugh-popup summary { min-height: 30px; align-items: center; color: #53627b; cursor: pointer; font-size: 12px; list-style: none; display: flex; justify-content: space-between; }\n  .ugh-popup summary::-webkit-details-marker { display: none; }\n  .ugh-popup summary::after { content: '⌄'; font-size: 17px; line-height: 1; }\n  .ugh-popup details[open] summary::after { content: '⌃'; }\n  .ugh-popup .secondary-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }\n  .ugh-popup .secondary-actions button { min-height: 36px; padding: 7px; border: 1px solid #dce3ed; background: #fff; color: #4c5f7c; font-size: 12px; }\n  .ugh-popup .secondary-actions button:hover:not(:disabled) { background: #f4f7fd; }\n  .ugh-popup #refill { grid-column: 1 / -1; }\n  .ugh-popup .auto { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; color: #63728a; font-size: 12px; cursor: pointer; }\n  .ugh-popup input { accent-color: #4169d5; margin: 3px 0 0; flex-shrink: 0; }\n  @media (prefers-reduced-motion: no-preference) { .ugh-popup button { transition: background .15s, box-shadow .15s; } .ugh-popup progress::-webkit-progress-value { transition: width .2s; } }\n</style>\n  <header class=\"hero\">\n    <div class=\"app-icon\" aria-hidden=\"true\"><svg width=\"23\" height=\"23\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M9 5H6a2 2 0 0 0-2 2v13h16V7a2 2 0 0 0-2-2h-3M9 3h6v4H9V3Z\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linejoin=\"round\"/><path d=\"m8 13 3 3 5-6\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></div>\n    <div><h1>USTC评教助手</h1><p class=\"subtitle\">按实际评价填写，提交前请核对</p></div>\n  </header>\n  <section class=\"status-card\" aria-label=\"当前问卷进度\">\n    <div class=\"status-top\"><span>当前问卷 · 已填写</span><strong id=\"counter\">—/—</strong></div>\n    <progress id=\"progress\" value=\"0\" max=\"1\" aria-label=\"问卷填写进度\"></progress>\n    <div class=\"stat\" id=\"status\">正在读取问卷…</div>\n    <div id=\"coverage\"></div><div id=\"unmatched\"></div>\n  </section>\n  <section class=\"preset\" aria-label=\"当前填写模板\">\n    <div class=\"preset-title\"><span id=\"preset-name\">默认模板</span><button id=\"settings\">自定义规则 <span aria-hidden=\"true\">→</span></button></div>\n    <div class=\"chips\" id=\"preset-values\"><span>必答评价 <b>最高档</b></span><span>难度 / 内容 / 进度 <b>适中 / 适合</b></span><span>课外时间 <b>2–3小时（体育1–2）</b></span></div>\n    <p class=\"preset-caption\" id=\"preset-caption\">适配 2026秋季期中/期末（理论·实验·体育·思政·助教） · 选答与主观留空</p>\n  </section>\n  <button id=\"apply\" disabled><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\"><path d=\"m13 3-8 11h6l-1 7 9-12h-7l1-6Z\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/></svg>一键速填</button>\n  <p class=\"action-hint\">只补空白，保留已有答案 · 默认不提交</p>\n  <div id=\"msg\" role=\"status\" aria-live=\"polite\"></div>\n  <section class=\"batch-section\" aria-label=\"当前任务批量提交\">\n    <div class=\"batch-actions\"><button id=\"batch\" disabled>全部速填并提交</button><button id=\"stop-batch\" hidden disabled>停止</button></div>\n    <p class=\"batch-note\">自动提交当前任务的所有教师、课程问卷，保留已有答案；遇到缺答或失败会停止。</p>\n    <div id=\"batch-state\" role=\"status\" aria-live=\"polite\"></div>\n  </section>\n  <details>\n    <summary>更多操作</summary>\n    <div class=\"secondary-actions\">\n      <button id=\"preview\" disabled>预览待填答案</button><button id=\"clear\" disabled>清除高亮</button>\n      <button id=\"refill\" disabled>按模板重填（覆盖已有答案）</button>\n    </div>\n    <label class=\"auto\"><input type=\"checkbox\" id=\"autosubmit\" disabled> 本次填完后尝试提交，仅对下一次填选生效</label>\n  </details>\n  \n", "<style>\n  .ugh-options { color: #22344e; background: #fff; padding: 8px 20px 20px;\n    font: 13px/1.65 -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Microsoft YaHei\", sans-serif;\n    color-scheme: light; }\n  body.ugh-options { max-width: 820px; margin: 0; padding: 24px; }\n  .ugh-options, .ugh-options * { box-sizing: border-box; }\n  .ugh-options h1 { margin: 0 0 6px; color: #172b49; font-size: 22px; font-weight: 700; letter-spacing: -.5px; }\n  .ugh-options p { margin: 0; }\n  .ugh-options .options-intro { margin-bottom: 20px; color: #63728a; }\n  .ugh-options .options-intro strong { font-weight: 600; color: #3d506c; }\n  .ugh-options .rules-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed;\n    border: 1px solid #e0e8f3; border-radius: 12px; overflow: hidden; }\n  .ugh-options th { padding: 10px 8px; background: #f3f7fc; color: #576982; font-size: 12px;\n    font-weight: 600; text-align: left; }\n  .ugh-options th:first-child { width: 52px; text-align: center; }\n  .ugh-options th:nth-child(2) { width: 32%; }\n  .ugh-options th:nth-child(3) { width: 23%; }\n  .ugh-options th:last-child { width: 62px; }\n  .ugh-options td { padding: 11px 7px; border-top: 1px solid #e9eef6; vertical-align: middle; }\n  .ugh-options tbody tr:hover { background: #fafcff; }\n  .ugh-options .rule-enabled { text-align: center; }\n  .ugh-options .rule-toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }\n  .ugh-options .rule-toggle span, .ugh-options .rule-order { display: none; }\n  .ugh-options .rule-field { display: block; min-width: 0; }\n  .ugh-options .field-label, .ugh-options .sr-only { position: absolute; width: 1px; height: 1px;\n    padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }\n  .ugh-options input, .ugh-options select, .ugh-options button { font: inherit; }\n  .ugh-options input[type=text], .ugh-options select { display: block; width: 100%; min-width: 0;\n    padding: 9px 10px; border: 1px solid #d6e1ee; border-radius: 8px; background: #fff; color: #233954; }\n  .ugh-options input::placeholder { color: #8694a9; }\n  .ugh-options input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: #2563eb; cursor: pointer; }\n  .ugh-options button { padding: 9px 15px; border: 1px solid #2563eb; border-radius: 8px;\n    background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }\n  .ugh-options button:hover { background: #1d4ed8; border-color: #1d4ed8; }\n  .ugh-options button.ghost { background: #fff; color: #365d8e; border-color: #d7e2ef; }\n  .ugh-options button.ghost:hover { background: #f1f6fd; border-color: #a9c2e7; color: #1d4ed8; }\n  .ugh-options button.del { padding: 6px 7px; border-color: transparent; color: #79879a; font-size: 12px; font-weight: 400; }\n  .ugh-options button.del:hover { background: #fff1f2; border-color: #fecdd3; color: #be123c; }\n  .ugh-options button:disabled, .ugh-options input:disabled, .ugh-options select:disabled { opacity: .5; cursor: default; }\n  .ugh-options :focus-visible { outline: 3px solid #aac7fb; outline-offset: 2px; }\n  .ugh-options .row { margin: 16px 0 0; }\n  .ugh-options .add-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n  .ugh-options .field-help { color: #75839a; font-size: 12px; }\n  .ugh-options .fallback-setting { display: grid; grid-template-columns: 1fr minmax(0, 290px); gap: 12px 18px;\n    align-items: center; padding: 16px; border: 1px solid #e2eaf5; border-radius: 12px; background: #f8fafd; }\n  .ugh-options .fallback-label { display: block; margin-bottom: 3px; color: #344b69; font-weight: 600; }\n  .ugh-options .options-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px;\n    padding-top: 18px; border-top: 1px solid #e8eef6; }\n  .ugh-options #msg { flex-basis: 100%; color: #4e6481; font-size: 12px; overflow-wrap: anywhere; }\n  .ugh-options #msg:empty { display: none; }\n  @media (max-width: 600px) {\n    .ugh-options { padding: 8px 16px 16px; }\n    body.ugh-options { margin: 0; padding: 20px 16px; }\n    .ugh-options .options-intro { margin-bottom: 16px; }\n    .ugh-options .rules-table { display: block; border: 0; overflow: visible; }\n    .ugh-options thead { display: none; }\n    .ugh-options tbody { display: grid; gap: 12px; counter-reset: rule; }\n    .ugh-options tbody tr { position: relative; display: grid; grid-template-columns: minmax(0, 1fr);\n      gap: 11px; padding: 13px; border: 1px solid #dfe8f4; border-radius: 12px; counter-increment: rule; }\n    .ugh-options td { display: block; min-width: 0; padding: 0; border: 0; }\n    .ugh-options .rule-enabled { display: flex; align-items: center; gap: 10px; min-height: 29px; padding-right: 52px; }\n    .ugh-options .rule-order { display: inline-flex; align-items: center; justify-content: center;\n      min-width: 25px; height: 25px; border-radius: 7px; background: #eaf2ff; color: #3564a5; font-size: 12px; font-weight: 600; }\n    .ugh-options .rule-order::before { content: counter(rule, decimal-leading-zero); }\n    .ugh-options .rule-toggle span { display: inline; color: #506580; font-size: 12px; }\n    .ugh-options .field-label { position: static; display: block; width: auto; height: auto; margin-bottom: 5px;\n      overflow: visible; clip: auto; white-space: normal; color: #657891; font-size: 12px; }\n    .ugh-options .rule-actions { position: absolute; top: 12px; right: 12px; }\n    .ugh-options .fallback-setting { grid-template-columns: minmax(0, 1fr); padding: 14px; }\n    .ugh-options .add-rule { align-items: flex-start; flex-direction: column; }\n  }\n</style>\n  <h1>规则设置</h1>\n  <p class=\"options-intro\"><strong>从上到下匹配，命中第一条后停止。</strong><br>多个题目关键词用英文逗号分隔，任一命中即可。</p>\n  <table class=\"rules-table\" aria-label=\"填写规则，按显示顺序匹配\">\n    <thead><tr><th scope=\"col\">启用</th><th scope=\"col\">题目包含</th><th scope=\"col\">填写策略</th><th scope=\"col\">策略参数</th><th scope=\"col\"><span class=\"sr-only\">操作</span></th></tr></thead>\n    <tbody id=\"rules\"></tbody>\n  </table>\n  <div class=\"row add-rule\"><button id=\"add\" class=\"ghost\" type=\"button\">+ 添加规则</button><span class=\"field-help\">选「包含关键词」时可用英文逗号分隔多个备选词；选「填充文本」时填写文本。</span></div>\n  <div class=\"row fallback-setting\">\n    <div><label class=\"fallback-label\" for=\"unmatched\">未匹配的必答题</label><p class=\"field-help\" id=\"unmatched-help\">没有命中上述规则时，如何处理必答题（仅对识别出评价量表的必答题生效，选答题仍留空）。</p></div>\n    <select id=\"unmatched\" aria-describedby=\"unmatched-help\">\n      <option value=\"best\">自动选最高档选项（默认）</option>\n      <option value=\"highlight\">仅高亮提醒，手动填写</option>\n    </select>\n  </div>\n  <div class=\"row options-actions\">\n    <button id=\"save\" type=\"button\">保存规则</button>\n    <button id=\"reset\" class=\"ghost\" type=\"button\">恢复默认</button>\n    <span id=\"msg\" role=\"status\" aria-live=\"polite\"></span>\n  </div>\n  \n  \n");
   {
     const document = shell.popupDocument;
 const $ = (id) => document.getElementById(id);
@@ -1045,7 +1126,7 @@ async function refresh() {
   const defaultTemplate = status.templateIsDefault !== false;
   $('preset-name').textContent = defaultTemplate ? '默认模板' : '自定义模板';
   $('preset-values').hidden = !defaultTemplate;
-  $('preset-caption').textContent = defaultTemplate ? 'PPT为主、板书为辅 · 课外1–2小时 · 教师改进：师生交流' : '正在使用你的规则，点击“自定义规则”查看或调整';
+  $('preset-caption').textContent = defaultTemplate ? '适配 2026秋季期中/期末（理论·实验·体育·思政·助教） · 选答与主观留空' : '正在使用你的规则，点击“自定义规则”查看或调整';
   const unmatched = available && Array.isArray(status.unmatchedTitles) ? status.unmatchedTitles : [];
   $('unmatched').textContent = unmatched.length ? '未匹配：' + unmatched.join('；') : '';
   renderBatch();

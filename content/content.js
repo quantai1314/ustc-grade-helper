@@ -231,9 +231,29 @@
     return location.href + '|' + (active ? tabs.indexOf(active) + ':' + compact(active.textContent) : 'current');
   }
   function taskScope(hash = location.hash) {
-    // The course segment may change; the evaluation task and semester must not.
-    const match = hash.match(/^(#\/my-task\/answer\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+)\/[^/?]+\/([^/?]+)(\?[^#]*)?$/);
+    // 同一评价任务中，问卷类别号（如期末 7=理论 / 9=实验 / 11=体育 / 12=思政）和课程号会变化；
+    // 学校、状态、任务类型、末尾任务 ID 和学期必须保持一致。
+    const match = hash.match(/^(#\/my-task\/answer\/[^/]+\/[^/]+\/[^/]+\/[^/]+\/[^/]+)\/[^/]+\/[^/?]+\/([^/?]+)(\?[^#]*)?$/);
     return match ? match[1] + '/' + match[2] + (match[3] || '') : null;
+  }
+  function detailsScope(hash = location.hash) {
+    const match = hash.match(/^(#\/my-task\/details\/[^/]+\/[^/]+\/[^/]+\/[^/]+)\/[^/?]+\/([^/?]+)(\?[^#]*)?$/);
+    return match ? match[1] + '/' + match[2] + (match[3] || '') : null;
+  }
+  function isDetailsPage(detailsTarget, href = location.href) {
+    if (!detailsTarget) return false;
+    try {
+      const url = new URL(href, location.href);
+      if (url.origin !== location.origin) return false;
+      return detailsTarget.scope ? detailsScope(url.hash) === detailsTarget.scope : url.href === detailsTarget.href;
+    } catch { return false; }
+  }
+  function findDetailsLink(detailsTarget) {
+    return [...document.querySelectorAll('a[href]')].find(el => {
+      if (el.origin !== location.origin || !el.hash.startsWith('#/my-task/details/')) return false;
+      if (!detailsTarget) return true;
+      return detailsTarget.scope ? detailsScope(el.hash) === detailsTarget.scope : el.href === detailsTarget.href;
+    });
   }
   function isTaskTransition(scope) {
     // The platform remounts the next course through /middle-page/<encoded route>.
@@ -248,11 +268,11 @@
   function loading() {
     return [...document.querySelectorAll(S.loading)].some(isVisible);
   }
-  async function waitReady(id, scope, changed, detailsUrl = null) {
+  async function waitReady(id, scope, changed, detailsTarget = null) {
     const start = Date.now();
     let stable = null, since = 0;
     while (batchActive(id)) {
-      if (detailsUrl && location.href === detailsUrl) return null;
+      if (detailsTarget && isDetailsPage(detailsTarget)) return null;
       const transitioning = isTaskTransition(scope);
       if (!transitioning && taskScope() !== scope) fail('left-task');
       const now = capture();
@@ -269,7 +289,7 @@
   function notices(selector) {
     return [...document.querySelectorAll(selector)].filter(isVisible);
   }
-  async function confirmSubmission(id, oldButton, oldNotices, scope, detailsUrl) {
+  async function confirmSubmission(id, oldButton, oldNotices, scope, detailsTarget) {
     const start = Date.now();
     const clickedButtons = new Map();
     let received = false;
@@ -281,7 +301,7 @@
         await wait();
         continue;
       }
-      if (location.href !== detailsUrl && taskScope() !== scope) fail('left-task');
+      if (!isDetailsPage(detailsTarget) && taskScope() !== scope) fail('left-task');
       if (notices(S.submitError).some(el => compact(el.textContent) && oldNotices.get(el) !== el.textContent)) fail('submission-failed');
       const dialogs = notices(S.submitDialog).filter(el => oldNotices.get(el) !== el.textContent);
       const successDialogs = dialogs.filter(el => successText(el.textContent));
@@ -311,10 +331,10 @@
     }
     fail('stopped');
   }
-  async function nextPendingCourse(id, detailsUrl, attempted, scope) {
+  async function nextPendingCourse(id, detailsTarget, attempted, scope) {
     batch.phase = 'checking-task';
-    if (location.href !== detailsUrl) {
-      const link = [...document.querySelectorAll('a[href]')].find(el => el.href === detailsUrl);
+    if (!isDetailsPage(detailsTarget)) {
+      const link = findDetailsLink(detailsTarget);
       if (!link) fail('navigation-unavailable');
       link.click();
     }
@@ -324,12 +344,12 @@
       const start = Date.now();
       let rows, table, fingerprint = '', since = Date.now();
       while (batchActive(id)) {
-        if (location.href !== detailsUrl) { if (Date.now() - start > 20000) fail('left-task'); }
+        if (!isDetailsPage(detailsTarget)) { if (Date.now() - start > 20000) fail('left-task'); }
         table = [...document.querySelectorAll(S.taskTable)].find(isVisible);
         rows = table ? [...table.querySelectorAll('tbody tr[data-row-key]')].filter(isVisible) : [];
         const value = table?.textContent;
         if (value !== fingerprint || loading()) { fingerprint = value; since = Date.now(); }
-        if (location.href === detailsUrl && table && !loading() && Date.now() - since >= 600) break;
+        if (isDetailsPage(detailsTarget) && table && !loading() && Date.now() - since >= 600) break;
         if (Date.now() - start > 20000) fail('navigation-timeout');
         await wait();
       }
@@ -346,7 +366,7 @@
         attempted.add(rowKey);
         action.click();
         const navigationStart = Date.now();
-        while (batchActive(id) && location.href === detailsUrl) {
+        while (batchActive(id) && isDetailsPage(detailsTarget)) {
           if (Date.now() - navigationStart > 20000) fail('navigation-timeout');
           await wait();
         }
@@ -370,14 +390,14 @@
     }
     fail('stopped');
   }
-  async function runBatch(id, scope, detailsUrl) {
+  async function runBatch(id, scope, detailsTarget) {
     const visited = new Set();
     const courses = new Set([location.href]);
     const attemptedCourses = new Set();
     try {
       while (batchActive(id)) {
-        if (detailsUrl && location.href === detailsUrl) {
-          if (!await nextPendingCourse(id, detailsUrl, attemptedCourses, scope)) { batch.phase = 'completed'; break; }
+        if (detailsTarget && isDetailsPage(detailsTarget)) {
+          if (!await nextPendingCourse(id, detailsTarget, attemptedCourses, scope)) { batch.phase = 'completed'; break; }
         }
         await waitReady(id, scope);
         const key = questionnaireKey();
@@ -389,7 +409,7 @@
             const oldNotices = new Map(notices(S.submitSuccess + ',' + S.submitError + ',' + S.submitDialog).map(el => [el, el.textContent]));
             const result = await apply(true, false, id);
             if (!result.ok || !result.submitted) fail(result.reason || 'submission-unconfirmed');
-            const continuation = await confirmSubmission(id, button, oldNotices, scope, detailsUrl);
+            const continuation = await confirmSubmission(id, button, oldNotices, scope, detailsTarget);
             if (!batchActive(id)) fail('stopped');
             batch.completed++;
             visited.add(key);
@@ -398,7 +418,7 @@
               const old = continuation.old;
               // Changing the old button to "submitted" does not prove that the
               // next questionnaire has loaded. Require changed fields or nodes.
-              await waitReady(id, scope, now => now.context !== old.context && !sameForm(now, old, false), detailsUrl);
+              await waitReady(id, scope, now => now.context !== old.context && !sameForm(now, old, false), detailsTarget);
               continue;
             }
             // Some platform versions advance immediately after a successful submit.
@@ -418,16 +438,16 @@
         const nextCourse = [...document.querySelectorAll('button')]
           .find(el => isVisible(el) && compact(el.textContent) === S.nextCourseText);
         if (!nextCourse || nextCourse.disabled || nextCourse.getAttribute('aria-disabled') === 'true') {
-          if (detailsUrl && await nextPendingCourse(id, detailsUrl, attemptedCourses, scope)) continue;
+          if (detailsTarget && await nextPendingCourse(id, detailsTarget, attemptedCourses, scope)) continue;
           batch.phase = 'completed'; batch.reason = null; break;
         }
         batch.phase = 'next-course';
         const oldUrl = location.href, oldForm = capture();
         nextCourse.click();
-        const nextForm = await waitReady(id, scope, now => location.href !== oldUrl && !sameForm(now, oldForm), detailsUrl);
+        const nextForm = await waitReady(id, scope, now => location.href !== oldUrl && !sameForm(now, oldForm), detailsTarget);
         if (!nextForm) continue;
         if (courses.has(location.href)) {
-          if (detailsUrl && await nextPendingCourse(id, detailsUrl, attemptedCourses, scope)) continue;
+          if (detailsTarget && await nextPendingCourse(id, detailsTarget, attemptedCourses, scope)) continue;
           batch.phase = 'completed'; batch.reason = null; break;
         }
         courses.add(location.href);
@@ -445,14 +465,14 @@
     if (batch.running) return { ok: true, batch: { ...batch } };
     if (applying) return { ok: false, reason: 'busy' };
     if (!extractQuestions().length) return { ok: false, reason: 'no-questionnaire' };
-    const detailsUrl = [...document.querySelectorAll('a[href]')]
-      .find(el => el.origin === location.origin && el.hash.startsWith('#/my-task/details/'))?.href;
-    if (!detailsUrl) return { ok: false, reason: 'navigation-unavailable' };
+    const detailsLink = findDetailsLink();
+    if (!detailsLink) return { ok: false, reason: 'navigation-unavailable' };
+    const detailsTarget = { href: detailsLink.href, scope: detailsScope(detailsLink.hash) };
     const scope = taskScope();
     if (!scope) return { ok: false, reason: 'navigation-unavailable' };
     Object.assign(batch, { running: true, phase: 'filling', completed: 0, skipped: 0, reason: null });
     const id = ++batchRunId;
-    runBatch(id, scope, detailsUrl);
+    runBatch(id, scope, detailsTarget);
     return { ok: true, batch: { ...batch } };
   }
   function stopBatch(reason = 'stopped') {

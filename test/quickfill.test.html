@@ -24,7 +24,7 @@
     area.append(block);
   });
   const submit=document.createElement('button');submit.className='index__submit--demo demo-submit';submit.textContent='提交演示问卷';submit.onclick=()=>submits++;area.append(submit);
-  const source=document.createElement('script');source.src='../dist/ustc-grade-helper.user.js?v=1.2.1';await new Promise((resolve,reject)=>{source.onload=resolve;source.onerror=reject;document.body.append(source)});
+  const source=document.createElement('script');source.src='../dist/ustc-grade-helper.user.js?v=1.3.0';await new Promise((resolve,reject)=>{source.onload=resolve;source.onerror=reject;document.body.append(source)});
   const root=document.getElementById('ugh-userscript-root').shadowRoot,launcher=root.getElementById('ugh-launcher'),panel=root.getElementById('ugh-panel');
   const main=id=>root.querySelector('.ugh-popup').querySelector('#'+id);
   const tick=()=>new Promise(resolve=>setTimeout(resolve,30));
@@ -43,7 +43,7 @@
   });
   await test('一次速填完成全部9道必答，助教选作业反馈，主观留空',async()=>{
     main('apply').click();await until(()=>main('counter').textContent==='11/12');
-    const expected=[0,1,1,1,0,3,0,3,0,0,1];
+    const expected=[0,1,1,1,0,3,0,3,0,0,2];
     expected.forEach((index,i)=>assert(JSON.stringify(selected(i))===JSON.stringify([index]),'第'+(i+1)+'题'));
     assert(blocks[11].querySelector('textarea').value===''&&submits===0,'不填主观及不提交');
     assert(main('msg').textContent.includes('已填满 9/9'),'完成反馈');

@@ -104,7 +104,7 @@ async function refresh() {
   const defaultTemplate = status.templateIsDefault !== false;
   $('preset-name').textContent = defaultTemplate ? '默认模板' : '自定义模板';
   $('preset-values').hidden = !defaultTemplate;
-  $('preset-caption').textContent = defaultTemplate ? 'PPT为主、板书为辅 · 课外1–2小时 · 教师改进：师生交流' : '正在使用你的规则，点击“自定义规则”查看或调整';
+  $('preset-caption').textContent = defaultTemplate ? '适配 2026秋季期中/期末（理论·实验·体育·思政·助教） · 选答与主观留空' : '正在使用你的规则，点击“自定义规则”查看或调整';
   const unmatched = available && Array.isArray(status.unmatchedTitles) ? status.unmatchedTitles : [];
   $('unmatched').textContent = unmatched.length ? '未匹配：' + unmatched.join('；') : '';
   renderBatch();

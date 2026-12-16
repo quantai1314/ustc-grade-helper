@@ -17,21 +17,23 @@ async function until(fn){const start=performance.now();while(!await fn()){if(per
 const send=(type,extra={})=>new Promise(resolve=>receiveMessage({type,...extra},{},resolve));
 const getBatch=async()=>(await send('GET_STATUS')).batch;
 let courses=[];
-const route=()=>location.hash='#/my-task/answer/zkd/UnFinished/1/5/Middle/5/course'+course+'/5?semester=demo';
+const catId=()=>mode==='cross-category'?['7','9','11','12'][course%4]:'5';
+const taskKind=()=>mode==='cross-category'?'Final':'Middle';
+const route=()=>location.hash='#/my-task/answer/zkd/UnFinished/1/5/'+taskKind()+'/'+catId()+'/course'+course+'/5?semester=demo';
 function viaMiddlePage(){
- const target='/my-task/answer/zkd/UnFinished/1/5/Middle/5/course'+course+'/'+(mode==='middle-other-id'?'6':'5')+'?semester='+(mode==='middle-other-task'?'other':'demo');
+ const target='/my-task/answer/zkd/UnFinished/1/5/'+taskKind()+'/'+catId()+'/course'+course+'/'+(mode==='middle-other-id'?'6':'5')+'?semester='+(mode==='middle-other-task'?'other':'demo');
  location.hash='#/middle-page/'+(mode==='middle-malformed'?'%E0%A4%A':encodeURIComponent(target));
  area.replaceChildren();
  if(!['middle-timeout','middle-other-task','middle-other-id','middle-malformed'].includes(mode))setTimeout(render,1000);
 }
 function render(){
- route();area.replaceChildren();if(mode!=='no-details'){const link=document.createElement('a');link.href='#/my-task/details/UnFinished/0/1/Middle/5/5?semester=demo';link.textContent='中期评价';link.onclick=()=>renderList();area.append(link)}
+ route();area.replaceChildren();if(mode!=='no-details'){const link=document.createElement('a');link.href='#/my-task/details/UnFinished/0/1/'+taskKind()+'/'+catId()+'/5?semester=demo';link.textContent=mode==='cross-category'?'期末评价':'中期评价';link.onclick=()=>renderList();area.append(link)}
  const group=document.createElement('div');group.className='ant-tabs';
  courses[course].forEach((item,i)=>{const tab=document.createElement('div');tab.role='tab';tab.className=i===teacher?'ant-tabs-tab ant-tabs-tab-active':'ant-tabs-tab';tab.setAttribute('aria-selected',String(i===teacher));tab.textContent='演示教师'+i;tab.onclick=()=>{teacher=i;if(mode==='delay'){group.querySelectorAll('[role=tab]').forEach((n,j)=>{n.className=j===teacher?'ant-tabs-tab-active ant-tabs-tab':'ant-tabs-tab';n.setAttribute('aria-selected',String(j===teacher))});setTimeout(render,1000)}else render()};group.append(tab)});
  const q=document.createElement('div');q.className='index__subject--test';q.innerHTML='<div class="index__title--test"><span class="index__necessary--test">*</span>总体评价</div><label class="ant-radio-wrapper"><input type="radio" name="answer" value="0">非常好</label><label class="ant-radio-wrapper"><input type="radio" name="answer" value="1">一般</label>';
  const record=courses[course][teacher];if(record.manual)q.querySelectorAll('input')[1].checked=true;
  group.append(q);area.append(group);
- if(mode==='unmatched'){const missing=q.cloneNode(true);missing.querySelector('.index__title--test').textContent='未知必答题';const mark=document.createElement('span');mark.className='index__necessary--test';mark.textContent='*';missing.querySelector('.index__title--test').prepend(mark);missing.querySelectorAll('input').forEach(n=>n.name='missing');area.append(missing)}
+ if(mode==='unmatched'){const missing=q.cloneNode(true);missing.querySelector('.index__title--test').textContent='未知必答题';const mark=document.createElement('span');mark.className='index__necessary--test';mark.textContent='*';missing.querySelector('.index__title--test').prepend(mark);missing.querySelectorAll('label').forEach((lb,idx)=>{lb.innerHTML='<input type="radio" name="missing" value="'+idx+'">选项'+idx});area.append(missing)}
  const button=document.createElement('button');button.className='index__submit--test';button.textContent=record.done?'已提交':'提交';button.disabled=!!record.done||mode==='countdown';area.append(button);
  button.onclick=()=>{
  clicks++;record.value=[...q.querySelectorAll('input')].findIndex(n=>n.checked);
@@ -55,7 +57,7 @@ function render(){
  const next=document.createElement('button');next.textContent='下一课程';next.disabled=course===courses.length-1&&mode!=='cycle';next.onclick=()=>{navigations++;course=(course+1)%courses.length;teacher=0;if(mode.startsWith('middle-')){viaMiddlePage()}else if(mode==='delay'){route();setTimeout(render,1000)}else render()};area.append(next);
 }
 function renderList(){
- location.hash='#/my-task/details/UnFinished/0/1/Middle/5/5?semester=demo';area.replaceChildren();const pane=document.createElement('div');pane.className='ant-tabs-tabpane-active';const table=document.createElement('table');table.className='ant-table';const body=document.createElement('tbody');table.append(body);
+ location.hash='#/my-task/details/UnFinished/0/1/'+taskKind()+'/'+catId()+'/5?semester=demo';area.replaceChildren();const pane=document.createElement('div');pane.className='ant-tabs-tabpane-active';const table=document.createElement('table');table.className='ant-table';const body=document.createElement('tbody');table.append(body);
  courses.forEach((items,i)=>{if(items.every(n=>n.done))return;const row=document.createElement('tr');row.setAttribute('data-row-key','course'+i);const cell=document.createElement('td'),action=document.createElement('span');action.textContent='评价';action.onclick=()=>{course=i;teacher=0;render()};cell.append(action);row.append(cell);body.append(row)});pane.append(table);const next=document.createElement('li');next.className='ant-pagination-next ant-pagination-disabled';next.setAttribute('aria-disabled','true');pane.append(next);area.append(pane);
 }
 async function setup(records,newMode='normal'){
@@ -120,6 +122,10 @@ await test('无成功回执的其他弹窗，即使有下一位教师主按钮�
 });
 await test('从最后一门课程启动也会回任务列表补齐前面未完成课程',async()=>{
  await setup([[{}],[{}]],'task-list');course=1;render();const state=await run();assert(state.phase==='completed'&&state.completed===2&&courses.flat().every(n=>n.done),'补齐前面课程');assert(location.hash.includes('/my-task/details/'),'回列表确认全部完成');
+});
+await test('同一期末任务跨问卷类别（理论7/实验9/体育11/思政12）批量提交不触发离开任务',async()=>{
+ await setup([[{}],[{}],[{}],[{}]],'cross-category');course=2;render();const state=await run();
+ assert(state.phase==='completed'&&state.completed===4&&clicks===4,'跨课型全部完成');assert(courses.flat().every(n=>n.done),'四类课程均已提交');
 });
 await test('重复点击开始不会建立并发循环，停止后倒计时结束也不提交',async()=>{
  await setup([[{}]],'countdown');await send('START_BATCH');await until(()=>area.querySelector('input').checked);await send('START_BATCH');await send('STOP_BATCH');area.querySelector('.index__submit--test').disabled=false;await new Promise(r=>setTimeout(r,300));

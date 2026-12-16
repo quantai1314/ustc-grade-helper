@@ -2,11 +2,14 @@ const test = require('node:test');
 const assert = require('node:assert');
 const Engine = require('../content/engine.js');
 
-test('cleanTitle 去除星号/题号/题型后缀/空白/nbsp', () => {
+test('cleanTitle 去除星号/题号/题型与分值后缀/空白/nbsp', () => {
   assert.strictEqual(Engine.cleanTitle('* 1.您对本课程的总体评价 (单选题)'), '您对本课程的总体评价');
   assert.strictEqual(Engine.cleanTitle('9.您对助教的工作总体评价 （没有助教的课程此题无需作答） (单选题)'),
     '您对助教的工作总体评价（没有助教的课程此题无需作答）');
   assert.strictEqual(Engine.cleanTitle('* 12、多选示例 (多选题)'), '多选示例');
+  assert.strictEqual(Engine.cleanTitle('* 1.教学目标明确 (单选题10分) 教学内容'), '教学目标明确教学内容');
+  assert.strictEqual(Engine.cleanTitle('* 5思路清晰，表达清楚 (单选题10分) 教学水平'), '思路清晰，表达清楚教学水平');
+  assert.strictEqual(Engine.cleanTitle('2026年课程评价 (单选题)'), '2026年课程评价');
   assert.strictEqual(Engine.cleanTitle('  '), '');
 });
 
@@ -43,13 +46,18 @@ test('未匹配且 unmatchedStrategy=highlight 时不选', () => {
   assert.strictEqual(r.matchedRuleId, null);
 });
 
-test('多选题 contains 可选多个，单选题 contains 只取首个', () => {
+test('多选题 contains 可选多个，单选题 contains 只取首个且支持英文逗号备选词', () => {
   const rule = { id: 'r2', enabled: true, match: { titleIncludes: ['方面'] }, action: { strategy: 'contains', keyword: '好' } };
   const rs = RS({ rules: [rule] });
   const [multi] = Engine.resolveAnswers([Q({ type: 'multi', title: '哪些方面好', options: ['好', '很好', '差'] })], rs);
   assert.deepStrictEqual(multi.optionIndexes, [0, 1]);
   const [single] = Engine.resolveAnswers([Q({ type: 'single', title: '哪些方面好', options: ['好', '很好', '差'] })], rs);
   assert.deepStrictEqual(single.optionIndexes, [0]);
+  const multiKw = RS({ rules: [{ id: 'r3', enabled: true, match: { titleIncludes: ['难度'] }, action: { strategy: 'contains', keyword: '适中,适合' } }] });
+  const [midterm] = Engine.resolveAnswers([Q({ title: '课程难度', options: ['过难', '适中', '过简单'] })], multiKw);
+  const [final] = Engine.resolveAnswers([Q({ title: '课程难度', options: ['非常难', '有点难', '适合', '有点简单', '非常简单'] })], multiKw);
+  assert.deepStrictEqual(midterm.optionIndexes, [1]);
+  assert.deepStrictEqual(final.optionIndexes, [2]);
 });
 
 test('disabled 规则不生效；skip 策略不选', () => {
@@ -82,14 +90,25 @@ test('带选项前缀时，否定评价不能因包含满意/好而提升档位'
   assert.strictEqual(Engine.bestOptionIndex(['不太好', '比较好']), 1);
 });
 
+test('整词评价词（会/全部）仅精确匹配，避免误伤普通选项词', () => {
+  assert.strictEqual(Engine.bestOptionIndex(['会', '可能会', '不确定', '可能不会', '一定不会']), 0);
+  assert.strictEqual(Engine.bestOptionIndex(['A. 全部', 'B. 多数', 'C. 偶尔', 'D. 从未']), 0);
+  assert.strictEqual(Engine.bestOptionIndex(['社会实践', '体会深刻', '全部门协作']), -1);
+  assert.strictEqual(Engine.bestOptionIndex(['可能不会', '一定不会']), -1);
+  assert.strictEqual(Engine.bestOptionIndex(['非常认真', '认真', '一般', '较差', '很差']), 0);
+  assert.strictEqual(Engine.bestOptionIndex(['非常充分', '充分', '一般', '较差', '很差']), 0);
+  assert.strictEqual(Engine.bestOptionIndex(['非常扎实', '扎实', '一般', '较差', '很差']), 0);
+  assert.strictEqual(Engine.bestOptionIndex(['非常清晰', '清晰', '一般', '较差', '很差']), 0);
+});
+
 test('未匹配自动选项仅作用于必答题，选答题保留人工决定', () => {
   const answers = Engine.resolveAnswers([Q({ required: false })], RS({ unmatchedStrategy: 'best' }));
   assert.deepStrictEqual(answers[0].optionIndexes, []);
 });
 
 // 只解析夹具中的题目 div、题干和选项 label，无浏览器或第三方依赖。
-function fixtureQuestions() {
-  const questions = require('./fixtures/questions.json');
+function fixtureQuestions(file = './fixtures/questions.json') {
+  const questions = require(file);
   return questions.map((question, index) => ({
     ...question,
     id: 'fixture-' + index,
@@ -98,30 +117,86 @@ function fixtureQuestions() {
   }));
 }
 
-test('真实12题模板覆盖9道必答，并准确填选助教、授课形式和时间', () => {
+test('2026秋季期中12题模板覆盖9道必答，并准确填选助教、授课形式和时间', () => {
   const questions = fixtureQuestions();
   const answers = Engine.resolveAnswers(questions, Engine.DEFAULT_RULESET);
   assert.strictEqual(questions.length, 12);
   assert.strictEqual(questions.filter(q => q.required).length, 9);
   assert.strictEqual(answers.filter((answer, i) => questions[i].required && answer.optionIndexes.length > 0).length, 9);
-  assert.deepStrictEqual(answers.map(answer => answer.optionIndexes), [[0], [1], [1], [1], [0], [3], [0], [3], [0], [0], [1], []]);
+  assert.deepStrictEqual(answers.map(answer => answer.optionIndexes), [[0], [1], [1], [1], [0], [3], [0], [3], [0], [0], [2], []]);
   assert.match(questions[9].options[answers[9].optionIndexes[0]], /^作业反馈/);
   assert.strictEqual(questions[7].options[answers[7].optionIndexes[0]], '师生交流');
   assert.strictEqual(questions[5].options[answers[5].optionIndexes[0]], 'PPT为主，板书为辅');
-  assert.strictEqual(questions[10].options[answers[10].optionIndexes[0]], '1-2小时');
+  assert.strictEqual(questions[10].options[answers[10].optionIndexes[0]], '2-3小时');
   assert.ok(answers.every(answer => answer.textValue === null));
+});
+
+test('2026秋季期末6套模板（理论/实验/体育/思政及助教）必答100%覆盖且选答留空', () => {
+  const pack = require('./fixtures/questions-2026-fall-final.json');
+  assert.strictEqual(pack.templates.length, 6);
+  const byId = Object.fromEntries(pack.templates.map(tpl => [tpl.id, tpl]));
+
+  for (const tpl of pack.templates) {
+    const questions = tpl.questions.map((q, i) => ({
+      ...q,
+      id: `${tpl.id}-${i}`,
+      title: Engine.cleanTitle(q.title),
+      options: q.options.map(text => text.replace(/\s+/g, ''))
+    }));
+    const answers = Engine.resolveAnswers(questions, Engine.DEFAULT_RULESET);
+    const requiredQuestions = questions.filter(q => q.required);
+    const coveredRequired = answers.filter((a, i) => questions[i].required && a.optionIndexes.length > 0);
+    assert.strictEqual(coveredRequired.length, requiredQuestions.length, `${tpl.name} 必答题应全部覆盖`);
+    assert.ok(answers.every(a => a.textValue === null), `${tpl.name} 主观题应留空`);
+  }
+
+  // 校验具体特例答案：理论课教材/难度/时间/推荐度/整体评价
+  const theoryQs = byId['theory-teacher'].questions.map((q, i) => ({ ...q, id: 't' + i, title: Engine.cleanTitle(q.title) }));
+  const theoryAns = Engine.resolveAnswers(theoryQs, Engine.DEFAULT_RULESET);
+  assert.strictEqual(theoryQs[2].options[theoryAns[2].optionIndexes[0]], '非常满意'); // 教材单列（不选“无教材”）
+  assert.strictEqual(theoryQs[3].options[theoryAns[3].optionIndexes[0]], '适合');     // 课程难度
+  assert.strictEqual(theoryQs[9].options[theoryAns[9].optionIndexes[0]], '2-3小时');  // 课外时间
+  assert.strictEqual(theoryQs[13].options[theoryAns[13].optionIndexes[0]], '会');     // 推荐度
+  assert.strictEqual(theoryQs[14].options[theoryAns[14].optionIndexes[0]], '非常好'); // 整体评价
+
+  // 体育课练习时间默认 1-2小时，区别于理论/实验/思政的 2-3小时
+  const peQs = byId['pe-teacher'].questions.map((q, i) => ({ ...q, id: 'p' + i, title: Engine.cleanTitle(q.title) }));
+  const peAns = Engine.resolveAnswers(peQs, Engine.DEFAULT_RULESET);
+  assert.strictEqual(peQs[9].options[peAns[9].optionIndexes[0]], '1-2小时');
+
+  // 思政课（含无点题号 Q5 和平台笔误选项 Q2）
+  const polQs = byId['politics-teacher'].questions.map((q, i) => ({ ...q, id: 'pol' + i, title: Engine.cleanTitle(q.title) }));
+  const polAns = Engine.resolveAnswers(polQs, Engine.DEFAULT_RULESET);
+  assert.strictEqual(polQs[2].options[polAns[2].optionIndexes[0]], '适合');
+  assert.strictEqual(polQs[8].options[polAns[8].optionIndexes[0]], '2-3小时');
+  assert.strictEqual(polQs[12].options[polAns[12].optionIndexes[0]], '会');
+
+  // 理论课助教：随堂听课选“全部”，其余选最高档
+  const theoryTaQs = byId['theory-ta'].questions.map((q, i) => ({ ...q, id: 'tta' + i, title: Engine.cleanTitle(q.title) }));
+  const theoryTaAns = Engine.resolveAnswers(theoryTaQs, Engine.DEFAULT_RULESET);
+  assert.deepStrictEqual(
+    theoryTaAns.slice(0, 6).map((a, i) => theoryTaQs[i].options[a.optionIndexes[0]]),
+    ['全部', '非常认真', '非常充分', '非常扎实', '非常清晰', '优秀']
+  );
+
+  // 实验课助教：选答题 Q2（实验讲解是否认真）留空不误填
+  const labTaQs = byId['lab-ta'].questions.map((q, i) => ({ ...q, id: 'lta' + i, title: Engine.cleanTitle(q.title) }));
+  const labTaAns = Engine.resolveAnswers(labTaQs, Engine.DEFAULT_RULESET);
+  assert.deepStrictEqual(labTaAns[1].optionIndexes, [], '实验课助教选答题 Q2 应留空');
+  assert.strictEqual(labTaQs[0].options[labTaAns[0].optionIndexes[0]], '非常充分');
+  assert.strictEqual(labTaQs[6].options[labTaAns[6].optionIndexes[0]], '优秀');
 });
 
 test('默认规则按题意匹配，题目重排和题号改变不影响模板', () => {
   const questions = fixtureQuestions().reverse().map((question, i) => ({ ...question, title: Engine.cleanTitle(`${i + 31}. ${question.title}`) }));
   const answers = Engine.resolveAnswers(questions, Engine.DEFAULT_RULESET);
-  assert.deepStrictEqual(answers.map(answer => answer.optionIndexes), [[], [1], [0], [0], [3], [0], [3], [0], [1], [1], [1], [0]]);
+  assert.deepStrictEqual(answers.map(answer => answer.optionIndexes), [[], [2], [0], [0], [3], [0], [3], [0], [1], [1], [1], [0]]);
 });
 
-test('助教改进优先于教师改进，主观题与未知新题不误填', () => {
+test('助教改进优先于教师改进，主观题与无评价词新题不误填', () => {
   const questions = [
     Q({ title: '助教的工作应该在哪些方面调整（教师应该在哪些方面改进）', type: 'multi', options: ['师生交流', '作业反馈'] }),
-    Q({ title: '您对未知新活动的看法', options: ['非常好', '一般', '差'] }),
+    Q({ title: '您对未知新活动的看法', options: ['选项A', '选项B', '选项C'] }),
     Q({ title: '本课程的难度', options: ['难', '易'] }),
     Q({ title: '本课程总体评价', options: ['5分', '3分', '1分'] }),
     Q({ title: '您的具体意见或建议', type: 'text', options: [] })
@@ -137,27 +212,44 @@ test('默认最高档规则支持同义量表，其他模板不会猜测缺失�
     Q({ title: '您对课程的总体评价', options: ['不满意', '一般', '非常满意'] }),
     Q({ title: '您认为本课程的讲义', options: ['差', '优秀', '合格'] }),
     Q({ title: '本课程的上课形式', options: ['纯PPT', '纯板书'] }),
-    Q({ title: '每周课外时间', options: ['0-1小时', '2-3小时'] })
+    Q({ title: '每周课外时间', options: ['0-1小时', '1-2小时'] })
   ], Engine.DEFAULT_RULESET);
   assert.deepStrictEqual(answers.map(answer => answer.optionIndexes), [[2], [1], [], []]);
 });
 
-function oldDefault() {
+function oldDefaultV1() {
   return { rules: [{ id: 'r-random-saved-id', enabled: true, match: { titleIncludes: ['总体评价', '总体满意', '满意度'] }, action: { strategy: 'best' } }], unmatchedStrategy: 'highlight' };
 }
 
-test('空存储和语义完全相同的旧版默认升级，不依赖旧随机ID且不修改存储对象', () => {
+function oldDefaultV12() {
+  return {
+    rules: [
+      { id: 'r1', enabled: true, match: { titleIncludes: ['总体评价', '总体满意', '满意度'] }, action: { strategy: 'best' } },
+      { id: 'r2', enabled: true, match: { titleIncludes: ['教材', '讲义'] }, action: { strategy: 'best' } },
+      { id: 'r3', enabled: true, match: { titleIncludes: ['课程的难度', '课程难度', '难易程度', '课程的内容', '课程内容多少', '内容多少', '课程的进度', '课程进度', '教学进度'] }, action: { strategy: 'contains', keyword: '适中' } },
+      { id: 'r4', enabled: true, match: { titleIncludes: ['上课形式', '授课形式'] }, action: { strategy: 'contains', keyword: 'PPT为主' } },
+      { id: 'r5', enabled: true, match: { titleIncludes: ['助教的工作应该在哪些方面', '助教应该在哪些方面', '助教工作改进', '助教的改进', '助教改进'] }, action: { strategy: 'contains', keyword: '作业反馈' } },
+      { id: 'r6', enabled: true, match: { titleIncludes: ['教师应该在哪些方面', '教师的工作应该在哪些方面', '教师工作改进', '教师的改进', '教师改进'] }, action: { strategy: 'contains', keyword: '师生交流' } },
+      { id: 'r7', enabled: true, match: { titleIncludes: ['课外时间'] }, action: { strategy: 'contains', keyword: '1-2小时' } }
+    ],
+    unmatchedStrategy: 'highlight'
+  };
+}
+
+test('空存储和语义完全相同的 v1.0 / v1.2 旧版默认自动升级，不依赖旧随机ID且不修改存储对象', () => {
   assert.strictEqual(Engine.getRuleset(null), Engine.DEFAULT_RULESET);
   assert.strictEqual(Engine.getRuleset(undefined), Engine.DEFAULT_RULESET);
-  const original = oldDefault();
-  const before = structuredClone(original);
-  assert.strictEqual(Engine.getRuleset(original), Engine.DEFAULT_RULESET);
-  assert.deepStrictEqual(original, before);
-  original.rules[0].match.titleIncludes = ['满意度', '总体评价', '总体满意', '满意度'];
-  assert.strictEqual(Engine.getRuleset(original), Engine.DEFAULT_RULESET);
+  for (const original of [oldDefaultV1(), oldDefaultV12()]) {
+    const before = structuredClone(original);
+    assert.strictEqual(Engine.getRuleset(original), Engine.DEFAULT_RULESET);
+    assert.deepStrictEqual(original, before);
+  }
+  const reordered = oldDefaultV1();
+  reordered.rules[0].match.titleIncludes = ['满意度', '总体评价', '总体满意', '满意度'];
+  assert.strictEqual(Engine.getRuleset(reordered), Engine.DEFAULT_RULESET);
 });
 
-test('清空规则和修改过的关键词、动作、开关或未匹配策略全部保留', () => {
+test('清空规则和修改过的关键词、动作、开关或未匹配策略全部保留不覆盖', () => {
   const changes = [
     stored => { stored.rules = []; },
     stored => { stored.rules.push({ id: 'custom', enabled: true, match: { titleIncludes: ['难度'] }, action: { strategy: 'contains', keyword: '偏难' } }); },
@@ -169,10 +261,12 @@ test('清空规则和修改过的关键词、动作、开关或未匹配策略�
     stored => { stored.rules[0].match.titleExcludes = ['助教']; }
   ];
   for (const change of changes) {
-    const stored = oldDefault();
-    change(stored);
-    const before = structuredClone(stored);
-    assert.strictEqual(Engine.getRuleset(stored), stored);
-    assert.deepStrictEqual(stored, before);
+    for (const factory of [oldDefaultV1, oldDefaultV12]) {
+      const stored = factory();
+      change(stored);
+      const before = structuredClone(stored);
+      assert.strictEqual(Engine.getRuleset(stored), stored);
+      assert.deepStrictEqual(stored, before);
+    }
   }
 });
